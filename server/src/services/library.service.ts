@@ -437,6 +437,39 @@ export class LibraryService extends BaseService {
     );
   }
 
+  private async validateScanPath(id: string, directory: string): Promise<string> {
+    const library = await this.findOrFail(id);
+    if (!isAbsolute(directory) || directory.includes('\\') || directory.includes('\0') || directory.split('/').includes('..')) {
+      throw new BadRequestException('Scan path must be an absolute directory without traversal segments');
+    }
+    const normalized = path.normalize(directory).replace(/[/]+$/, '') || '/';
+    const contains = (root: string, candidate: string) => {
+      const relative = path.relative(root, candidate);
+      return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !isAbsolute(relative));
+    };
+    if (!library.importPaths.some((root) => contains(path.resolve(root), normalized))) {
+      throw new BadRequestException('Scan path must be within a configured library import path');
+    }
+    const validation = await this.validateImportPath(normalized);
+    if (!validation.isValid) throw new BadRequestException(`Invalid scan path: ${validation.message}`);
+    const resolved = await this.storageRepository.realpath(normalized);
+    if (resolved !== normalized) throw new BadRequestException('Symbolic links are not allowed in a scan path');
+    const roots = await Promise.all(library.importPaths.map(async (root) => {
+      try { return await this.storageRepository.realpath(root); } catch { return undefined; }
+    }));
+    if (!roots.some((root) => root && contains(root, resolved))) {
+      throw new BadRequestException('Scan path resolves outside the library import paths');
+    }
+    return normalized;
+  }
+
+  async queueScanPath(id: string, directory: string) {
+    const scanPath = await this.validateScanPath(id, directory);
+    this.logger.log(`Starting scoped scan of ${scanPath} in library ${id}`);
+    await this.jobRepository.queue({ name: JobName.LibrarySyncFilesQueueAll, data: { id, path: scanPath } });
+    await this.jobRepository.queue({ name: JobName.LibrarySyncAssetsQueueAll, data: { id, path: scanPath } });
+  }
+
   async queueScan(id: string) {
     await this.findOrFail(id);
 
@@ -619,7 +652,7 @@ export class LibraryService extends BaseService {
 
     const validImportPaths: string[] = [];
 
-    for (const importPath of library.importPaths) {
+    for (const importPath of job.path ? [await this.validateScanPath(job.id, job.path)] : library.importPaths) {
       const validation = await this.validateImportPath(importPath);
       if (validation.isValid) {
         validImportPaths.push(path.normalize(importPath));
@@ -672,7 +705,7 @@ export class LibraryService extends BaseService {
       `Finished disk crawl, ${crawlCount} file(s) found on disk and queued ${importCount} file(s) for import into ${library.id}`,
     );
 
-    await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
+    if (!job.path) await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
 
     return JobStatus.Success;
   }
@@ -696,6 +729,33 @@ export class LibraryService extends BaseService {
     const library = await this.libraryRepository.get(job.id);
     if (!library) {
       return JobStatus.Skipped;
+    }
+
+    if (job.path) {
+      const scanPath = await this.validateScanPath(job.id, job.path);
+      // Collect the scoped IDs first so each batch carries an accurate total for progress logging.
+      const assetIds: string[] = [];
+      for await (const { id } of this.libraryRepository.streamAssetIds(library.id, scanPath)) {
+        assetIds.push(id);
+      }
+      let count = 0;
+      for (let i = 0; i < assetIds.length; i += JOBS_LIBRARY_PAGINATION_SIZE) {
+        const batch = assetIds.slice(i, i + JOBS_LIBRARY_PAGINATION_SIZE);
+        count += batch.length;
+        await this.jobRepository.queue({
+          name: JobName.LibrarySyncAssets,
+          data: {
+            libraryId: library.id,
+            importPaths: library.importPaths,
+            exclusionPatterns: library.exclusionPatterns,
+            assetIds: batch,
+            progressCounter: count,
+            totalAssets: assetIds.length,
+          },
+        });
+      }
+      this.logger.log(`Queued checks for ${count} asset(s) within ${scanPath} in library ${library.id}`);
+      return JobStatus.Success;
     }
 
     const assetCount = await this.assetRepository.getLibraryAssetCount(job.id);

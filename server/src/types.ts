@@ -418,8 +418,8 @@ export type JobItem =
 
   // Library Management
   | { name: JobName.LibrarySyncFiles; data: ILibraryFileJob }
-  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob }
-  | { name: JobName.LibrarySyncAssetsQueueAll; data: IEntityJob }
+  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob & { path?: string } }
+  | { name: JobName.LibrarySyncAssetsQueueAll; data: IEntityJob & { path?: string } }
   | { name: JobName.LibrarySyncAssets; data: ILibraryBulkIdsJob }
   | { name: JobName.LibraryRemoveAsset; data: ILibraryFileJob }
   | { name: JobName.LibraryDelete; data: IEntityJob }

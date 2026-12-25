@@ -83,6 +83,12 @@ const LibraryStatsResponseSchema = z
   })
   .meta({ id: 'LibraryStatsResponseDto' });
 
+const ScanLibraryPathSchema = z.object({
+  path: z.string().min(1).max(4096).describe('Absolute directory within this library to scan recursively'),
+}).strict().meta({ id: 'ScanLibraryPathDto' });
+
+export class ScanLibraryPathDto extends createZodDto(ScanLibraryPathSchema) {}
+
 export class CreateLibraryDto extends createZodDto(CreateLibrarySchema) {}
 export class UpdateLibraryDto extends createZodDto(UpdateLibrarySchema) {}
 export class ValidateLibraryDto extends createZodDto(ValidateLibrarySchema) {}
