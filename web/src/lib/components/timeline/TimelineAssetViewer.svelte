@@ -189,6 +189,8 @@
   <AssetViewer
     {withStacked}
     cursor={assetCursor}
+    viewStack={timelineManager.getTimelineMonthByAssetId(assetCursor.current.id)?.findAssetById(assetCursor.current)
+      ?.stack}
     {isShared}
     {album}
     {person}

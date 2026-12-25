@@ -6,6 +6,8 @@ import { TimeBucketOptions } from 'src/repositories/asset.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import { requireElevatedPermission } from 'src/utils/access.js';
 import { getMyPartnerIds } from 'src/utils/asset.util.js';
+import { getPreferences } from 'src/utils/preferences.js';
+import { isMainTimeline } from 'src/utils/timeline.js';
 
 @Injectable()
 export class TimelineService extends BaseService {
@@ -41,7 +43,15 @@ export class TimelineService extends BaseService {
       }
     }
 
-    return { ...options, userIds };
+    const mainTimeline = isMainTimeline(auth, dto);
+    const showSharedAlbums =
+      mainTimeline && getPreferences(await this.userRepository.getMetadata(auth.user.id)).albums.showInTimeline;
+    return {
+      ...options,
+      userIds,
+      ...(showSharedAlbums ? { withSharedAlbums: true } : {}),
+      ...(!auth.sharedLink ? { withDuplicateStacks: true } : {}),
+    };
   }
 
   private async timeBucketChecks(auth: AuthDto, dto: TimeBucketDto) {

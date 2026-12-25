@@ -49,6 +49,17 @@ export class StackController {
     return this.service.deleteAll(auth, dto);
   }
 
+  @Post(':id/duplicate-view')
+  @HttpCode(HttpStatus.OK)
+  @Authenticated({ permission: Permission.AssetRead })
+  getDuplicateView(
+    @Auth() auth: AuthDto,
+    @Param() { id }: UUIDParamDto,
+    @Body() dto: BulkIdsDto,
+  ): Promise<StackResponseDto> {
+    return this.service.get(auth, id, dto.ids);
+  }
+
   @Get(':id')
   @Authenticated({ permission: Permission.StackRead })
   @Endpoint({

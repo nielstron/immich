@@ -14,6 +14,8 @@ describe(StackService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(StackService));
+    mocks.user.getMetadata.mockResolvedValue([]);
+    mocks.partner.getAll.mockResolvedValue([]);
   });
 
   it('should be defined', () => {

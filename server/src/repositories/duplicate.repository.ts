@@ -19,7 +19,7 @@ interface DuplicateSearch {
   embedding: string;
   maxDistance: number;
   type: AssetType;
-  userIds: string[];
+  userIds?: string[];
 }
 
 interface DuplicateMergeOptions {
@@ -96,7 +96,6 @@ export class DuplicateRepository {
         qb
           .selectFrom('asset')
           .select('duplicateId')
-          .where('ownerId', '=', asUuid(userId))
           .where('duplicateId', 'is not', null)
           .$narrowType<{ duplicateId: NotNull }>()
           .where('deletedAt', 'is', null)
@@ -108,6 +107,7 @@ export class DuplicateRepository {
       .set({ duplicateId: null })
       .from('singletons')
       .whereRef('asset.duplicateId', '=', 'singletons.duplicateId')
+      .where('asset.ownerId', '=', asUuid(userId))
       .execute();
   }
 
@@ -205,7 +205,7 @@ export class DuplicateRepository {
               sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'),
             ])
             .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
-            .where('asset.ownerId', '=', anyUuid(userIds))
+            .$if(!!userIds, (qb) => qb.where('asset.ownerId', '=', anyUuid(userIds!)))
             .where('asset.deletedAt', 'is', null)
             .where('asset.type', '=', type)
             .where('asset.id', '!=', asUuid(assetId))

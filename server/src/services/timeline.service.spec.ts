@@ -10,6 +10,8 @@ describe(TimelineService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(TimelineService));
+    mocks.user.getMetadata.mockResolvedValue([]);
+    mocks.partner.getAll.mockResolvedValue([]);
   });
 
   describe('getTimeBuckets', () => {
@@ -22,6 +24,7 @@ describe(TimelineService.name, () => {
       expect(mocks.asset.getTimeBuckets).toHaveBeenCalledWith(
         {
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
         },
         authStub.admin,
       );
@@ -42,6 +45,7 @@ describe(TimelineService.name, () => {
       expect(mocks.asset.getTimeBuckets).toHaveBeenCalledWith(
         {
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
           bbox: { west: -70, south: -30, east: 120, north: 55 },
         },
         authStub.admin,
@@ -65,6 +69,7 @@ describe(TimelineService.name, () => {
         {
           timeBucket: 'bucket',
           albumId: 'album-id',
+          withDuplicateStacks: true,
         },
         authStub.admin,
       );
@@ -87,6 +92,7 @@ describe(TimelineService.name, () => {
           timeBucket: 'bucket',
           visibility: AssetVisibility.Archive,
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
         }),
         authStub.admin,
       );
@@ -112,6 +118,7 @@ describe(TimelineService.name, () => {
           visibility: AssetVisibility.Timeline,
           withPartners: true,
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
         },
         authStub.admin,
       );
@@ -135,6 +142,7 @@ describe(TimelineService.name, () => {
           tagId: 'tag-123',
           timeBucket: 'bucket',
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
         },
         authStub.admin,
       );
@@ -155,6 +163,7 @@ describe(TimelineService.name, () => {
         expect.objectContaining({
           timeBucket: 'bucket',
           userIds: [authStub.admin.user.id],
+          withDuplicateStacks: true,
         }),
         authStub.admin,
       );
@@ -209,7 +218,7 @@ describe(TimelineService.name, () => {
       );
       expect(mocks.asset.getTimeBucket).toHaveBeenCalledWith(
         'bucket',
-        { timeBucket: 'bucket', visibility: AssetVisibility.Timeline, userIds: ['partner-id'] },
+        { timeBucket: 'bucket', visibility: AssetVisibility.Timeline, userIds: ['partner-id'], withDuplicateStacks: true },
         authStub.admin,
       );
     });

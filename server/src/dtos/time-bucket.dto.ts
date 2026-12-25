@@ -72,7 +72,7 @@ const TimeBucketAssetSchema = TimeBucketQueryBaseSchema.extend({
     .meta({ example: '2024-01-01T00:00:00.000Z' }),
 }).meta({ id: 'TimeBucketAssetDto' });
 
-const stackTupleSchema = z.array(z.string()).length(2).nullable();
+const stackTupleSchema = z.array(z.string()).min(2).max(4).nullable();
 
 const TimeBucketAssetResponseSchema = z
   .object({
@@ -105,7 +105,9 @@ const TimeBucketAssetResponseSchema = z
     stack: z
       .array(stackTupleSchema)
       .optional()
-      .describe('Array of stack information as [stackId, assetCount] tuples (null for non-stacked assets)'),
+      .describe(
+        'Array of stack information as [stackId, assetCount, optional group kind] tuples (null for non-stacked assets)',
+      ),
     projectionType: z
       .array(z.string().nullable())
       .describe('Array of projection types for 360° content (e.g., "EQUIRECTANGULAR", "CUBEFACE", "CYLINDRICAL")'),

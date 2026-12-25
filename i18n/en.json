@@ -2432,5 +2432,7 @@
   "you": "You",
   "you_dont_have_any_shared_links": "You don't have any shared links",
   "your_wifi_name": "Your Wi-Fi name",
-  "zoom_image": "Zoom Image"
+  "zoom_image": "Zoom Image",
+  "shared_album_timeline": "Show shared albums in timeline",
+  "shared_album_timeline_description": "Include photos from other people in albums shared with you."
 }

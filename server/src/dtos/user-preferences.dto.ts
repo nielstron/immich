@@ -6,6 +6,7 @@ import type { UserPreferences } from 'src/types.js';
 const AlbumsUpdateSchema = z
   .object({
     defaultAssetOrder: AssetOrderSchema.optional(),
+    showInTimeline: z.boolean().optional(),
   })
   .optional()
   .describe('Album preferences')
@@ -128,6 +129,7 @@ const UserPreferencesUpdateSchema = z
 const AlbumsResponseSchema = z
   .object({
     defaultAssetOrder: AssetOrderSchema,
+    showInTimeline: z.boolean(),
   })
   .meta({ id: 'AlbumsResponse' });
 

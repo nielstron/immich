@@ -354,7 +354,6 @@ export class DuplicateService extends BaseService {
         embedding: asset.embedding,
         maxDistance: machineLearning.duplicateDetection.maxDistance,
         type: asset.type,
-        userIds: [asset.ownerId],
       });
 
       let assetIds = [asset.id];

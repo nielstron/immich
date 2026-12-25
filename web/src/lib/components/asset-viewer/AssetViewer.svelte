@@ -65,6 +65,7 @@
     cursor: AssetCursor;
     showNavigation?: boolean;
     withStacked?: boolean;
+    viewStack?: AssetResponseDto['stack'];
     isShared?: boolean;
     album?: AlbumResponseDto;
     person?: PersonResponseDto;
@@ -80,6 +81,7 @@
     cursor,
     showNavigation = true,
     withStacked = false,
+    viewStack,
     isShared = false,
     album,
     person,
@@ -119,12 +121,19 @@
   };
 
   const refreshStack = async () => {
-    if (authManager.isSharedLink || !withStacked) {
+    if (authManager.isSharedLink || !(withStacked || viewStack?.isDuplicate || asset.stack?.isDuplicate)) {
+      stack = undefined;
       return;
     }
 
-    if (asset.stack) {
-      stack = await getStack({ id: asset.stack.id });
+    const selectedStack = viewStack !== undefined ? viewStack : asset.stack;
+    if (selectedStack) {
+      stack = await getStack({
+        id: selectedStack.id,
+        assetIds: selectedStack.isDuplicate ? selectedStack.duplicateAssetIds : undefined,
+      });
+    } else {
+      stack = undefined;
     }
 
     if (!stack?.assets.some(({ id }) => id === asset.id)) {
@@ -288,7 +297,7 @@
   };
 
   const navigateStack = (direction: 'previous' | 'next') => {
-    if (!stack || !withStacked || assetViewerManager.isShowEditor) {
+    if (!stack || !(withStacked || stack.isDuplicate) || assetViewerManager.isShowEditor) {
       return;
     }
     const currentIndex = stack.assets.findIndex(({ id }) => id === asset.id);
@@ -409,6 +418,7 @@
   $effect(() => {
     // eslint-disable-next-line @typescript-eslint/no-unused-expressions
     asset;
+    viewStack;
     untrack(() => handlePromiseError(refresh()));
   });
 
@@ -644,7 +654,7 @@
     </div>
   {/if}
 
-  {#if stack && withStacked && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
+  {#if stack && (withStacked || stack.isDuplicate) && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
     <div data-testid="stack-slideshow" class="absolute bottom-0 col-span-4 col-start-1 w-fit max-w-full">
       <div class="no-wrap horizontal-scrollbar relative flex flex-row overflow-x-auto overflow-y-hidden">
         {#each stack.assets as stackedAsset (stackedAsset.id)}

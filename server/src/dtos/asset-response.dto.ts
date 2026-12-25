@@ -52,6 +52,8 @@ export class SanitizedAssetResponseDto extends createZodDto(SanitizedAssetRespon
 
 const AssetStackResponseSchema = z
   .object({
+    isDuplicate: z.boolean().optional(),
+    duplicateAssetIds: z.array(z.uuidv4()).optional(),
     id: z.uuidv4().describe('Stack ID'),
     primaryAssetId: z.uuidv4().describe('Primary asset ID'),
     assetCount: z.int().min(0).describe('Number of assets in stack'),
@@ -236,7 +238,7 @@ export function mapAsset(entity: MaybeDehydrated<MapAsset>, options: AssetMapOpt
     stack: withStack ? mapStack(entity) : undefined,
     isOffline: entity.isOffline,
     hasMetadata: true,
-    duplicateId: entity.duplicateId,
+    duplicateId: entity.stackId ? null : entity.duplicateId,
     resized: true,
     width: entity.width,
     height: entity.height,

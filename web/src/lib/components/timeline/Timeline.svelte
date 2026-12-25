@@ -668,7 +668,7 @@
               )}
               {const isAssetDisabled = $derived(timelineManager.albumAssets.has(asset.id))}
               <Thumbnail
-                showStackedIcon={withStacked}
+                showStackedIcon={withStacked || !!asset.stack?.isDuplicate}
                 {showArchiveIcon}
                 {asset}
                 {albumUsers}

@@ -205,6 +205,8 @@ export class TimelineMonth {
               id: bucketAssets.stack[i]![0],
               primaryAssetId: bucketAssets.id[i],
               assetCount: Number.parseInt(bucketAssets.stack[i]![1]),
+              isDuplicate: bucketAssets.stack[i]![2] === 'duplicate',
+              duplicateAssetIds: bucketAssets.stack[i]![3]?.split(','),
             }
           : null,
         thumbhash: bucketAssets.thumbhash[i],
