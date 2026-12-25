@@ -1,5 +1,9 @@
-FROM node:26.15.1-trixie-slim
+# Build/test toolchain on top of the pinned official v4.0.1 server image: it has Node 26.15.1 and the
+# exact libvips/libuhdr/libraw/libjpeg builds in /usr/local/lib that the @immich/native-core addon links.
+FROM ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates && rm -rf /var/lib/apt/lists/* \
  && npm install --global corepack@latest && corepack enable pnpm && corepack prepare pnpm@12.26.0 --activate
 WORKDIR /source
+ENTRYPOINT []
+CMD ["sh"]

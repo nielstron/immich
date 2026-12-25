@@ -1,4 +1,4 @@
-From 7eff70db9836b2ad01b4d538354ee48514a8ebd8 Mon Sep 17 00:00:00 2001
+From 636ba101c56312eecc48860f6024d488e85b7f50 Mon Sep 17 00:00:00 2001
 From: Nielstron <n.muendler@posteo.de>
 Date: Fri, 25 Dec 2026 22:31:56 +0000
 Subject: [PATCH 2/2] Shared-album timeline preference and cross-account
@@ -26,7 +26,7 @@ Subject: [PATCH 2/2] Shared-album timeline preference and cross-account
  server/src/utils/preferences.ts               |   1 +
  server/src/utils/timeline.ts                  | 150 ++++++++++++++++++
  .../repositories/asset.repository.mock.ts     |   1 +
- .../asset-viewer/AssetViewer.svelte           |  23 ++-
+ .../asset-viewer/AssetViewer.svelte           |  28 +++-
  .../gallery-viewer/GalleryViewer.svelte       |  23 ++-
  .../lib/components/timeline/Timeline.svelte   |   2 +-
  .../timeline/TimelineAssetViewer.svelte       |   2 +
@@ -39,7 +39,7 @@ Subject: [PATCH 2/2] Shared-album timeline preference and cross-account
  web/src/lib/utils/duplicate-stacks.ts         |  36 +++++
  .../user-settings/SharingSettings.svelte      |  33 ++++
  web/test/common/factories.ts                  |   2 +-
- 34 files changed, 536 insertions(+), 61 deletions(-)
+ 34 files changed, 538 insertions(+), 64 deletions(-)
  create mode 100644 server/src/utils/timeline.ts
  create mode 100644 web/src/lib/utils/duplicate-stacks.spec.ts
  create mode 100644 web/src/lib/utils/duplicate-stacks.ts
@@ -930,7 +930,7 @@ index 58d75fede..d962422a2 100644
      getRecentlyCreatedAssetIds: vitest.fn(),
      upsertFile: vitest.fn(),
 diff --git a/web/src/lib/components/asset-viewer/AssetViewer.svelte b/web/src/lib/components/asset-viewer/AssetViewer.svelte
-index 7ddd56290..2f9969576 100644
+index 7ddd56290..ac5b316e6 100644
 --- a/web/src/lib/components/asset-viewer/AssetViewer.svelte
 +++ b/web/src/lib/components/asset-viewer/AssetViewer.svelte
 @@ -20,7 +20,7 @@
@@ -977,15 +977,27 @@ index 7ddd56290..2f9969576 100644
    let sharedLink = getSharedLink();
    const queries = {
 -    stack: createQuery(() => ({ ...getStackQuery(stackId ?? ''), enabled: !!stackId })),
-+    stack: createQuery(() =>
-+      duplicateAssetIds
-+        ? { ...getDuplicateStackViewQuery(stackId ?? '', duplicateAssetIds), enabled: !!stackId }
-+        : { ...getStackQuery(stackId ?? ''), enabled: !!stackId },
-+    ),
++    stack: createQuery(() => ({ ...getStackQuery(stackId ?? ''), enabled: !!stackId && !duplicateAssetIds })),
++    duplicateStack: createQuery(() => ({
++      ...getDuplicateStackViewQuery(stackId ?? '', duplicateAssetIds ?? []),
++      enabled: !!stackId && !!duplicateAssetIds,
++    })),
      activityStatistics: createQuery(() => ({
        ...getActivityStatisticsQuery(activityParams),
        enabled: isActivityEnabled,
-@@ -304,7 +317,7 @@
+@@ -120,9 +133,8 @@
+     ocr: createQuery(() => ({ ...getAssetOcrQuery(asset.id), enabled: !sharedLink })),
+     faces: createQuery(() => ({ ...getFacesQuery(asset.id), enabled: !sharedLink })),
+   };
+-  const stack = $derived(
+-    queries.stack.data?.assets.some(({ id }) => id === cursor.current.id) ? queries.stack.data : undefined,
+-  );
++  const stackData = $derived(duplicateAssetIds ? queries.duplicateStack.data : queries.stack.data);
++  const stack = $derived(stackData?.assets.some(({ id }) => id === cursor.current.id) ? stackData : undefined);
+   const commentCount = $derived(queries.activityStatistics.data?.comments ?? 0);
+   const likeCount = $derived(queries.activityStatistics.data?.likes ?? 0);
+   const myLike = $derived(queries.myLike.data ?? null);
+@@ -304,7 +316,7 @@
    };
  
    const navigateStack = (direction: 'previous' | 'next') => {
@@ -994,7 +1006,7 @@ index 7ddd56290..2f9969576 100644
        return;
      }
      const currentIndex = stack.assets.findIndex(({ id }) => id === asset.id);
-@@ -610,7 +623,7 @@
+@@ -610,7 +622,7 @@
      </div>
    {/if}
  

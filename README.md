@@ -5,8 +5,8 @@ themselves are on the code branches of this fork:
 
 | Branch | Base | Status |
 |---|---|---|
-| `custom-v3.4.3` | upstream `v3.4.3` + 2 patches | built and deployed 2026-12-25 |
-| `custom-v4.0.1` | upstream `v4.0.1` + 2 patches (rebased; library scan reworked for v4) | in progress |
+| `custom-v3.4.3` | upstream `v3.4.3` + 2 patches | deployed 2026-12-25, superseded by v4.0.1 |
+| `custom-v4.0.1` | upstream `v4.0.1` + 2 patches (rebased; library scan reworked for v4) | built, tested and deployed 2026-12-25 |
 
 Patches (identical to `integrations/<version>/patches/`):
 

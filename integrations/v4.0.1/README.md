@@ -53,7 +53,8 @@ Security carry-forwards in `Dockerfile` / `ml/Dockerfile`:
   scoped scan never offlines an asset outside the folder).
 - v4 links the Rust addon `@immich/native-core`; `build.sh` copies the prebuilt `dist/` from the
   pinned official image instead of building Rust (unpatched).
-- Tooling: Node 26.15.1, pnpm 12.26.0.
+- Tooling: built on the pinned official v4.0.1 server image (Node 26.15.1 and the libvips/libuhdr/libraw
+  builds the native addon links), plus pnpm 12.26.0.
 
 ## Deployment changes (compose/.env)
 
@@ -67,6 +68,10 @@ Security carry-forwards in `Dockerfile` / `ml/Dockerfile`:
 - Mobile apps on v2 are no longer supported by a v4 server.
 
 ## Build and test
+
+The web map test "asset panel asks for timeline visibility when partner assets are included" fails
+on unpatched upstream v4.0.1 in the headless build container too (verified 2026-12-25); `build.sh`
+skips only that test by name.
 
     ./build.sh            # deps, type checks, unit tests, nest/vite builds, both images
 

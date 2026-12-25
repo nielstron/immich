@@ -9,7 +9,6 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const load = createRequire('/usr/src/app/server/package.json');
-load('reflect-metadata');
 load('./dist/cores/storage.core.js').StorageCore.setMediaLocation('/data');
 const { LibraryService } = load('./dist/services/library.service.js');
 const { AssetRepository } = load('./dist/repositories/asset.repository.js');
