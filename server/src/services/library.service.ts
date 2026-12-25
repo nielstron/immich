@@ -539,6 +539,38 @@ export class LibraryService extends BaseService {
     );
   }
 
+  private async validateScanPath(id: string, directory: string): Promise<string> {
+    const library = await this.findOrFail(id);
+    if (!isAbsolute(directory) || directory.includes('\\') || directory.includes('\0') || directory.split('/').includes('..')) {
+      throw new BadRequestException('Scan path must be an absolute directory without traversal segments');
+    }
+    const normalized = path.normalize(directory).replace(/[/]+$/, '') || '/';
+    const contains = (root: string, candidate: string) => {
+      const relative = path.relative(root, candidate);
+      return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !isAbsolute(relative));
+    };
+    if (!library.importPaths.some((root) => contains(path.resolve(root), normalized))) {
+      throw new BadRequestException('Scan path must be within a configured library import path');
+    }
+    const validation = await this.validateImportPath(normalized);
+    if (!validation.isValid) throw new BadRequestException(`Invalid scan path: ${validation.message}`);
+    const resolved = await this.storageRepository.realpath(normalized);
+    if (resolved !== normalized) throw new BadRequestException('Symbolic links are not allowed in a scan path');
+    const roots = await Promise.all(library.importPaths.map(async (root) => {
+      try { return await this.storageRepository.realpath(root); } catch { return undefined; }
+    }));
+    if (!roots.some((root) => root && contains(root, resolved))) {
+      throw new BadRequestException('Scan path resolves outside the library import paths');
+    }
+    return normalized;
+  }
+
+  async queueScanPath(id: string, directory: string) {
+    const scanPath = await this.validateScanPath(id, directory);
+    this.logger.log(`Starting scoped scan of ${scanPath} in library ${id}`);
+    await this.jobRepository.queue({ name: JobName.LibrarySyncFilesQueueAll, data: { id, path: scanPath } });
+  }
+
   async queueScan(id: string) {
     await this.findOrFail(id);
 
@@ -584,7 +616,10 @@ export class LibraryService extends BaseService {
 
     const validImportPaths: string[] = [];
 
-    for (const importPath of library.importPaths) {
+    // Scoped (Gather) scans walk only one directory and diff it against the assets under that directory,
+    // so nothing outside it can be imported, offlined or refreshed.
+    const scanPath = job.path ? await this.validateScanPath(job.id, job.path) : undefined;
+    for (const importPath of scanPath ? [scanPath] : library.importPaths) {
       const validation = await this.validateImportPath(importPath);
       if (validation.isValid) {
         validImportPaths.push(path.normalize(importPath));
@@ -603,7 +638,7 @@ export class LibraryService extends BaseService {
       includeHidden: false,
       exclusionPatterns: library.exclusionPatterns,
     });
-    const assets = this.assetRepository.streamLibraryScan(library.id);
+    const assets = this.assetRepository.streamLibraryScan(library.id, scanPath);
 
     this.logger.log(`Starting scan of ${validImportPaths.length} import path(s) for library ${library.id}`);
 
@@ -640,10 +675,10 @@ export class LibraryService extends BaseService {
     }
 
     this.logger.log(
-      `Finished scan of library ${library.id}: queued ${counts[LibraryChange.Import]} file(s) for import, offlined ${counts[LibraryChange.Offline]}, onlined ${counts[LibraryChange.Online]} and refreshed ${counts[LibraryChange.Refresh]} asset(s)`,
+      `Finished ${scanPath ? `scoped scan of ${scanPath} in` : 'scan of'} library ${library.id}: queued ${counts[LibraryChange.Import]} file(s) for import, offlined ${counts[LibraryChange.Offline]}, onlined ${counts[LibraryChange.Online]} and refreshed ${counts[LibraryChange.Refresh]} asset(s)`,
     );
 
-    await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
+    if (!job.path) await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
 
     return JobStatus.Success;
   }

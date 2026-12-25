@@ -56,6 +56,15 @@ export class ValidateLibraryResponseDto extends createZodDto({
     .describe('Validation results for import paths'),
 }) {}
 
+export class ScanLibraryPathDto extends createZodDto(
+  z
+    .object({
+      path: z.string().min(1).max(4096).describe('Absolute directory within this library to scan recursively'),
+    })
+    .strict()
+    .meta({ id: 'ScanLibraryPathDto' }),
+) {}
+
 export class ValidateLibraryImportPathResponseDto extends createZodDto(ValidateLibraryImportPathResponseSchema) {}
 
 export class LibraryResponseDto extends createZodDto({

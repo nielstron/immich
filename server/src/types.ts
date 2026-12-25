@@ -390,7 +390,7 @@ export type JobItem =
 
   // Library Management
   | { name: JobName.LibrarySyncFiles; data: ILibraryFileJob }
-  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob }
+  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob & { path?: string } }
   | { name: JobName.LibraryRemoveAsset; data: ILibraryFileJob }
   | { name: JobName.LibraryDelete; data: IEntityJob }
   | { name: JobName.LibraryScanQueueAll; data?: IBaseJob }

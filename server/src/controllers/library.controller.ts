@@ -3,6 +3,7 @@ import { ApiExcludeEndpoint, ApiTags } from '@nestjs/swagger';
 import { Endpoint, HistoryBuilder } from 'src/decorators.js';
 import {
   CreateLibraryDto,
+  ScanLibraryPathDto,
   LibraryResponseDto,
   LibraryStatsResponseDto,
   UpdateLibraryDto,
@@ -106,6 +107,18 @@ export class LibraryController {
   })
   getLibraryStatistics(@Param() { id }: UUIDParamDto): Promise<LibraryStatsResponseDto> {
     return this.service.getStatistics(id);
+  }
+
+  @Post(':id/scan/path')
+  @Authenticated({ permission: Permission.LibraryUpdate, admin: true })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Endpoint({
+    summary: 'Scan a library directory',
+    description: 'Recursively import and refresh assets only within an existing directory of this library. Other directories and library import paths are unchanged.',
+    history: new HistoryBuilder().added('v3'),
+  })
+  scanLibraryPath(@Param() { id }: UUIDParamDto, @Body() dto: ScanLibraryPathDto): Promise<void> {
+    return this.service.queueScanPath(id, dto.path);
   }
 
   @Post(':id/scan')

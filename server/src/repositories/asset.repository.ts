@@ -1120,22 +1120,29 @@ export class AssetRepository {
   }
 
   @GenerateSql({ params: [DummyValue.UUID, DummyValue.STRING] })
-  getLibraryScanPage(libraryId: string, after: string) {
-    return this.db
+  getLibraryScanPage(libraryId: string, after: string, directory?: string) {
+    let query = this.db
       .selectFrom('asset')
       .select(['id', 'originalPath', 'isOffline', 'status', 'fileModifiedAt'])
       .where('libraryId', '=', libraryId)
       .where('isExternal', '=', true)
-      .where('originalPath', '>', after)
+      .where('originalPath', '>', after);
+    if (directory) {
+      // Gather scoped scan. The trailing separator prevents sibling-prefix matches; escape LIKE metacharacters.
+      const prefix = directory.replace(/[/]+$/, '') + '/';
+      const pattern = prefix.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_') + '%';
+      query = query.where(sql<boolean>`"originalPath" LIKE ${pattern} ESCAPE '!'`);
+    }
+    return query
       .orderBy('originalPath')
       .limit(JOBS_LIBRARY_PAGINATION_SIZE)
       .execute();
   }
 
-  async *streamLibraryScan(libraryId: string) {
+  async *streamLibraryScan(libraryId: string, directory?: string) {
     let after = '';
     while (true) {
-      const page = await this.getLibraryScanPage(libraryId, after);
+      const page = await this.getLibraryScanPage(libraryId, after, directory);
       const last = page.at(-1);
       if (!last) {
         return;

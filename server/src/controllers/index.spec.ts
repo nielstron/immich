@@ -34,6 +34,7 @@ const ADMIN_ROUTES = new Set([
   'POST jobs',
   'POST libraries',
   'POST libraries/:id/scan',
+  'POST libraries/:id/scan/path',
   'POST libraries/:id/validate',
   'POST system-metadata/admin-onboarding',
   'PUT jobs/:name',
