@@ -1,3 +1,9 @@
+import {
+  type DuplicateTimelineScope,
+  duplicateTimelineGroups,
+  inTimelineAlbum,
+  inTimelineMonth,
+} from 'src/utils/timeline.js';
 import { Injectable } from '@nestjs/common';
 import {
   sql,
@@ -97,6 +103,8 @@ interface AssetBuilderOptions {
 }
 
 export interface TimeBucketOptions extends AssetBuilderOptions {
+  withSharedAlbums?: boolean;
+  withDuplicateStacks?: boolean;
   order?: AssetOrder;
   orderBy?: AssetOrderBy;
 }
@@ -779,12 +787,35 @@ export class AssetRepository {
       .execute();
   }
 
+  getDuplicateTimelineGroup(scope: DuplicateTimelineScope, duplicateId: string) {
+    return duplicateTimelineGroups(this.db, { ...scope, duplicateId }).executeTakeFirst();
+  }
+
   @GenerateSql({ params: [{}, { user: { id: DummyValue.UUID } }] })
   async getTimeBuckets(options: TimeBucketOptions, auth: AuthDto): Promise<TimeBucketItem[]> {
     return this.db
+      .with(
+        (cte) => cte('timeline_duplicates').materialized(),
+        () =>
+          duplicateTimelineGroups(this.db, {
+            view: options,
+            userIds: options.userIds,
+            sharedUserId: options.withSharedAlbums || options.personId ? auth.user.id : undefined,
+            enabled: !!options.withDuplicateStacks,
+          }),
+      )
       .with('asset', (qb) =>
         qb
           .selectFrom('asset')
+          .leftJoin('timeline_duplicates', (join) =>
+            join.onRef('timeline_duplicates.duplicateId', '=', 'asset.duplicateId').on('asset.stackId', 'is', null),
+          )
+          .where((eb) =>
+            eb.or([
+              eb('timeline_duplicates.primaryAssetId', 'is', null),
+              eb('asset.id', '=', eb.ref('timeline_duplicates.primaryAssetId')),
+            ]),
+          )
           .select(truncatedDate<Date>(options.orderBy).as('timeBucket'))
           .$if(!!options.isTrashed, (qb) => qb.where('asset.status', '!=', AssetStatus.Deleted))
           .where('asset.deletedAt', options.isTrashed ? 'is not' : 'is', null)
@@ -815,13 +846,25 @@ export class AssetRepository {
               .leftJoin('stack', (join) =>
                 join.onRef('stack.id', '=', 'asset.stackId').onRef('stack.primaryAssetId', '=', 'asset.id'),
               )
-              .where((eb) => eb.or([eb('asset.stackId', 'is', null), eb(eb.table('stack'), 'is not', null)])),
+              .where((eb) =>
+                eb.or([
+                  eb('asset.stackId', 'is', null),
+                  eb(eb.table('stack'), 'is not', null),
+                  ...(options.withSharedAlbums || options.albumId
+                    ? [eb.not(eb('asset.ownerId', '=', anyUuid(options.userIds ?? [auth.user.id])))]
+                    : []),
+                ]),
+              ),
           )
           .$if(!!options.userIds, (qb) =>
             qb.where((eb) => {
               // TODO this should become a shared `hasAccess` style helper once implement sharing in more places
               const isOwner = eb('asset.ownerId', '=', anyUuid(options.userIds!));
-              return options.personId ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')]) : isOwner;
+              return options.withSharedAlbums
+                ? eb.or([isOwner, inTimelineAlbum(auth.user.id)])
+                : options.personId
+                  ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')])
+                  : isOwner;
             }),
           )
           .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite!))
@@ -847,9 +890,30 @@ export class AssetRepository {
     const order = options.order ?? 'desc';
     const bucket = timeBucket.replace(/^[+-]/, '');
     const query = this.db
+      .with(
+        (cte) => cte('timeline_duplicates').materialized(),
+        () =>
+          duplicateTimelineGroups(this.db, {
+            view: options,
+            userIds: options.userIds,
+            sharedUserId: options.withSharedAlbums || options.personId ? auth.user.id : undefined,
+            enabled: !!options.withDuplicateStacks,
+            timeBucket: bucket,
+            orderBy: options.orderBy,
+          }),
+      )
       .with('cte', (qb) =>
         qb
           .selectFrom('asset')
+          .leftJoin('timeline_duplicates', (join) =>
+            join.onRef('timeline_duplicates.duplicateId', '=', 'asset.duplicateId').on('asset.stackId', 'is', null),
+          )
+          .where((eb) =>
+            eb.or([
+              eb('timeline_duplicates.primaryAssetId', 'is', null),
+              eb('asset.id', '=', eb.ref('timeline_duplicates.primaryAssetId')),
+            ]),
+          )
           .innerJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
           .select((eb) => [
             'asset.duration',
@@ -897,14 +961,7 @@ export class AssetRepository {
 
             return withBoundingBox(withBoundingCircle, bbox);
           })
-          .$if(options.orderBy === AssetOrderBy.CreatedAt, (qb) =>
-            qb
-              .where('asset.createdAt', '>=', sql<Date>`${bucket}::timestamp AT TIME ZONE 'UTC'`)
-              .where('asset.createdAt', '<', sql<Date>`(${bucket}::timestamp + interval '1 month') AT TIME ZONE 'UTC'`),
-          )
-          .$if(options.orderBy !== AssetOrderBy.CreatedAt, (qb) =>
-            qb.where(truncatedDate(options.orderBy), '=', bucket),
-          )
+          .where(inTimelineMonth(bucket, options.orderBy))
           .$if(!!options.albumId, (qb) =>
             qb.where((eb) =>
               eb.exists(
@@ -919,22 +976,35 @@ export class AssetRepository {
           .$if(!!options.userIds, (qb) =>
             qb.where((eb) => {
               const isOwner = eb('asset.ownerId', '=', anyUuid(options.userIds!));
-              return options.personId ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')]) : isOwner;
+              return options.withSharedAlbums
+                ? eb.or([isOwner, inTimelineAlbum(auth.user.id)])
+                : options.personId
+                  ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')])
+                  : isOwner;
             }),
           )
           .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite!))
           .$if(options.hasCoordinates !== undefined, (qb) => withCoordinatesFilter(qb, options.hasCoordinates!))
-          .$if(!!options.withStacked, (qb) =>
+          .$if(!!options.withStacked || !!options.withDuplicateStacks, (qb) =>
             qb
               .where((eb) =>
-                eb.not(
-                  eb.exists(
-                    eb
-                      .selectFrom('stack')
-                      .whereRef('stack.id', '=', 'asset.stackId')
-                      .whereRef('stack.primaryAssetId', '!=', 'asset.id'),
+                eb.or([
+                  // Keep the common unstacked case explicit. Otherwise PostgreSQL can
+                  // underestimate the anti-join as one row and repeatedly scan all duplicate groups.
+                  eb('asset.stackId', 'is', null),
+                  ...(!options.withStacked ? [sql<boolean>`true`] : []),
+                  ...(options.withSharedAlbums || options.albumId
+                    ? [eb.not(eb('asset.ownerId', '=', anyUuid(options.userIds ?? [auth.user.id])))]
+                    : []),
+                  eb.not(
+                    eb.exists(
+                      eb
+                        .selectFrom('stack')
+                        .whereRef('stack.id', '=', 'asset.stackId')
+                        .whereRef('stack.primaryAssetId', '!=', 'asset.id'),
+                    ),
                   ),
-                ),
+                ]),
               )
               .leftJoinLateral(
                 (eb) =>
@@ -948,7 +1018,14 @@ export class AssetRepository {
                     .as('stacked_assets'),
                 (join) => join.onTrue(),
               )
-              .select('stack'),
+              .select(
+                sql<string[] | null>`coalesce(
+                case when ${!!options.withSharedAlbums || !!options.albumId} and not (asset."ownerId" = any(${options.userIds ?? [auth.user.id]}::uuid[])) then null else stack end,
+                case when timeline_duplicates."assetCount" > 1 then array[
+                  timeline_duplicates."duplicateId"::text, timeline_duplicates."assetCount"::text, 'duplicate', array_to_string(timeline_duplicates."assetIds", ',')
+                ] else null end
+              )`.as('stack'),
+              ),
           )
           .$if(!!options.assetType, (qb) => qb.where('asset.type', '=', options.assetType!))
           .$if(options.isDuplicate !== undefined, (qb) =>
@@ -998,7 +1075,7 @@ export class AssetRepository {
               eb.fn.coalesce(eb.fn('array_agg', ['longitude']), sql.lit('{}')).as('longitude'),
             ]),
           )
-          .$if(!!options.withStacked, (qb) =>
+          .$if(!!options.withStacked || !!options.withDuplicateStacks, (qb) =>
             qb.select((eb) => eb.fn.coalesce(eb.fn('json_agg', ['stack']), sql.lit('[]')).as('stack')),
           ),
       )

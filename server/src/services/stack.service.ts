@@ -3,6 +3,8 @@ import { BulkIdsDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { StackCreateDto, StackResponseDto, StackSearchDto, StackUpdateDto, mapStack } from 'src/dtos/stack.dto.js';
 import { Permission } from 'src/enum.js';
+import { mapAsset } from 'src/dtos/asset-response.dto.js';
+import { getDuplicateTimelineScope } from 'src/utils/timeline.js';
 import { Resource } from 'src/resource-paths.js';
 import { BaseService } from 'src/services/base.service.js';
 import { findOrFail } from 'src/utils/misc.js';
@@ -30,10 +32,32 @@ export class StackService extends BaseService {
     return mapStack(stack, { auth });
   }
 
-  async get(auth: AuthDto, id: string): Promise<StackResponseDto> {
-    await this.requireAccess({ auth, permission: Permission.StackRead, ids: [id] });
-    const stack = await this.findOrFail(id);
-    return mapStack(stack, { auth });
+  async get(auth: AuthDto, id: string, assetIds?: string[]): Promise<StackResponseDto> {
+    if (assetIds) await this.requireAccess({ auth, permission: Permission.AssetRead, ids: assetIds });
+    const readableStacks = assetIds
+      ? new Set<string>()
+      : await this.checkAccess({ auth, permission: Permission.StackRead, ids: [id] });
+    if (readableStacks.has(id)) {
+      const stack = await this.findOrFail(id);
+      return mapStack(stack, { auth });
+    }
+    const scope = assetIds
+      ? { authorizedAssetIds: assetIds }
+      : await getDuplicateTimelineScope(auth, this.userRepository, this.partnerRepository);
+    const group = await this.assetRepository.getDuplicateTimelineGroup(scope, id);
+    if (!group) throw new BadRequestException('Asset stack not found');
+    await this.requireAccess({ auth, permission: Permission.AssetRead, ids: group.assetIds });
+    const assets = await this.assetRepository.getByIdsWithAllRelationsButStacks(group.assetIds, auth.user.id);
+    const byId = new Map(assets.map((asset) => [asset.id, asset]));
+    return {
+      id,
+      primaryAssetId: group.primaryAssetId,
+      isDuplicate: true,
+      assets: group.assetIds.flatMap((assetId) => {
+        const asset = byId.get(assetId);
+        return asset ? [mapAsset(asset, { auth })] : [];
+      }),
+    };
   }
 
   async update(auth: AuthDto, id: string, dto: StackUpdateDto): Promise<StackResponseDto> {

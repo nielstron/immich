@@ -743,6 +743,7 @@ export type CalendarHeatmapResponseDto = {
     totalCount: number;
 };
 export type AlbumsResponse = {
+    showInTimeline: boolean;
     defaultAssetOrder: AssetOrder;
 };
 export type AppriseNotificationsResponse = {
@@ -842,6 +843,7 @@ export type UserPreferencesResponseDto = {
     tags: TagsResponse;
 };
 export type AlbumsUpdate = {
+    showInTimeline?: boolean;
     defaultAssetOrder?: AssetOrder;
 };
 export type AppriseNotificationsUpdate = {
@@ -1400,6 +1402,8 @@ export type PersonResponseDto = {
     updatedAt?: string;
 };
 export type AssetStackResponseDto = {
+    duplicateAssetIds?: string[];
+    isDuplicate?: boolean;
     /** Number of assets in stack */
     assetCount: number;
     /** Stack ID */
@@ -3253,6 +3257,7 @@ export type AssetIdsResponseDto = {
     success: boolean;
 };
 export type StackResponseDto = {
+    isDuplicate?: boolean;
     assets: AssetResponseDto[];
     /** Stack ID */
     id: string;
@@ -7655,15 +7660,16 @@ export function deleteStack({ id }: {
 /**
  * Retrieve a stack
  */
-export function getStack({ id }: {
+export function getStack({ id, assetIds }: {
     id: string;
+    assetIds?: string[];
 }, opts?: Oazapfts.RequestOpts) {
     return oazapfts.ok(oazapfts.fetchJson<{
         status: 200;
         data: StackResponseDto;
-    }>(`/stacks/${encodeURIComponent(id)}`, {
-        ...opts
-    }));
+    }>(`/stacks/${encodeURIComponent(id)}${assetIds ? '/duplicate-view' : ''}`, assetIds ? oazapfts.json({
+        ...opts, method: 'POST', body: { ids: assetIds }
+    }) : { ...opts }));
 }
 /**
  * Update a stack

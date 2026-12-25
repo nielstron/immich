@@ -8,6 +8,7 @@ import { getKeysDeep } from 'src/utils/misc.js';
 const getDefaultPreferences = (): UserPreferences => {
   return {
     albums: {
+      showInTimeline: false,
       defaultAssetOrder: AssetOrder.Desc,
     },
     folders: {

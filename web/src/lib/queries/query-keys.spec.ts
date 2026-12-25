@@ -81,7 +81,7 @@ import {
 import { getServerLicenseQuery } from '#lib/queries/server-license.query.ts';
 import { getSessionsQuery } from '#lib/queries/session.query.ts';
 import { getAllSharedLinksQuery, getMySharedLinkQuery, getSharedLinkQuery } from '#lib/queries/shared-link.query.ts';
-import { getStackQuery } from '#lib/queries/stack.query.ts';
+import { getDuplicateStackViewQuery, getStackQuery } from '#lib/queries/stack.query.ts';
 import { getAllTagsQuery, getTagByIdQuery, getTagsForAssetsQuery } from '#lib/queries/tag.query.ts';
 import { getTimeBucketQuery, getTimeBucketsQuery } from '#lib/queries/timeline.query.ts';
 import {
@@ -204,6 +204,7 @@ const queries: Record<string, QueryFactory> = {
   getSharedLinkQuery: () => getSharedLinkQuery(id),
   getMySharedLinkQuery: () => getMySharedLinkQuery({ key: 'shared-key' }),
   getStackQuery: () => getStackQuery(id),
+  getDuplicateStackViewQuery: () => getDuplicateStackViewQuery(id, [id]),
   getAllTagsQuery: () => getAllTagsQuery(),
   getTagByIdQuery: () => getTagByIdQuery(id),
   getTagsForAssetsQuery: () => getTagsForAssetsQuery([id]),
@@ -232,6 +233,7 @@ const queries: Record<string, QueryFactory> = {
 
 const clientOnlyQueries = new Set(['getQueueSnapshotsQuery']);
 const nonGetQueries = new Set([
+  'getDuplicateStackViewQuery',
   'getStorageTemplatePreviewQuery',
   'getTagsForAssetsQuery',
   'searchAssetsQuery',

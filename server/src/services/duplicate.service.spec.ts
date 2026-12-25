@@ -615,7 +615,6 @@ describe(DuplicateService.name, () => {
         embedding: hasEmbedding.embedding,
         maxDistance: 0.01,
         type: hasEmbedding.type,
-        userIds: [hasEmbedding.ownerId],
       });
       expect(mocks.duplicateRepository.merge).toHaveBeenCalledWith({
         assetIds: expectedAssetIds,
@@ -642,7 +641,6 @@ describe(DuplicateService.name, () => {
         embedding: hasEmbedding.embedding,
         maxDistance: 0.01,
         type: hasEmbedding.type,
-        userIds: [hasEmbedding.ownerId],
       });
       expect(mocks.duplicateRepository.merge).toHaveBeenCalledWith({
         assetIds: expectedAssetIds,

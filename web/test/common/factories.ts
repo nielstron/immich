@@ -57,7 +57,7 @@ const random = new SeededRandom(7);
 
 const names = ['Alice Johnson', 'Bob Smith', 'Charlie Brown', 'Diana Prince', 'Eve Adams', 'Frank Castle'];
 const preferences = (overrides: Partial<UserPreferencesResponseDto> = {}): UserPreferencesResponseDto => ({
-  albums: { defaultAssetOrder: AssetOrder.Desc },
+  albums: { showInTimeline: false, defaultAssetOrder: AssetOrder.Desc },
   cast: { gCastEnabled: false },
   download: { archiveSize: 4_294_967_296, includeEmbeddedVideos: false },
   emailNotifications: { albumInvite: true, albumUpdate: true, enabled: true },

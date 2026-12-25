@@ -6,6 +6,7 @@ import { AuthDto } from 'src/dtos/auth.dto.js';
 
 const StackResponseSchema = z
   .object({
+    isDuplicate: z.boolean().optional(),
     id: z.uuidv4().describe('Stack ID'),
     primaryAssetId: z.uuidv4().describe('Primary asset ID'),
     assets: z.array(AssetResponseSchema),

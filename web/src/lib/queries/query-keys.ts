@@ -168,6 +168,7 @@ export const QueryKeys = {
 
   // stacks
   stack: ({ id }: IdParams) => ['stacks', id],
+  stackDuplicateView: ({ id }: IdParams, assetIds: string[]) => ['stacks', id, 'duplicate-view', assetIds],
 
   // tags
   tags: () => ['tags'],

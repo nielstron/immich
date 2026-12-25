@@ -10,6 +10,13 @@ export const getStackQuery = (id: string) =>
     queryFn: ({ signal }) => getStack({ id }, { signal }),
   });
 
+/** Cross-account duplicate display stack, limited to the assets the viewer already has. */
+export const getDuplicateStackViewQuery = (id: string, assetIds: string[]) =>
+  queryOptions({
+    queryKey: QueryKeys.stackDuplicateView({ id }, assetIds),
+    queryFn: ({ signal }) => getStack({ id, assetIds }, { signal }),
+  });
+
 export const createStackMutation = () =>
   asMutation(createStack, {
     onSuccess: (stack) => {

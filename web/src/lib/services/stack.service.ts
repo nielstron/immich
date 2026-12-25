@@ -38,7 +38,7 @@ export const getStackBulkActions = ($t: MessageFormatter) => {
   const Unstack: ActionItem = {
     title: $t('unstack'),
     icon: mdiImageOffOutline,
-    $if: () => assetMultiSelectManager.ownedAssets.every((asset) => !!asset.stack),
+    $if: () => assetMultiSelectManager.ownedAssets.every((asset) => !!asset.stack && !asset.stack.isDuplicate),
     onAction: () => handleDeleteStacks(assetMultiSelectManager.ownedAssets.map(({ stack }) => stack!)),
   };
 
@@ -48,12 +48,12 @@ export const getStackBulkActions = ($t: MessageFormatter) => {
 export const getStackActions = ($t: MessageFormatter, stack: StackResponseDto | undefined, asset: AssetResponseDto) => {
   const authUser = authManager.authenticated ? authManager.user : undefined;
   const isAssetOwner = !!(authUser && authUser.id === asset.ownerId);
-  const validStack = !!stack && isAssetOwner;
+  const validStack = !!stack && isAssetOwner && !stack.isDuplicate;
 
   const AddUploads: ActionItem = {
     title: $t('add_upload_to_stack', { values: { isStack: !!stack } }),
     icon: mdiUploadMultiple,
-    $if: () => isAssetOwner,
+    $if: () => isAssetOwner && !stack?.isDuplicate,
     onAction: () => handleAddUploadToStack(stack, asset),
   };
 

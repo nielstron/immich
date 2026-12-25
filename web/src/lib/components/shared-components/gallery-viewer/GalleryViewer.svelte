@@ -5,6 +5,7 @@
   import Portal from '#lib/elements/Portal.svelte';
   import type { AssetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
+  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import { featureFlagsManager } from '#lib/managers/feature-flags-manager.svelte.ts';
   import type { TimelineAsset, Viewport } from '#lib/managers/timeline-manager/types.ts';
   import AssetDeleteConfirmModal from '#lib/modals/AssetDeleteConfirmModal.svelte';
@@ -15,6 +16,7 @@
   import { handlePromiseError } from '#lib/utils.ts';
   import { deleteAssets } from '#lib/utils/actions.ts';
   import { getNextAsset, getPreviousAsset, navigateToAsset } from '#lib/utils/asset-utils.ts';
+  import { groupDuplicateAssets } from '#lib/utils/duplicate-stacks.ts';
   import { moveFocus } from '#lib/utils/focus-util.ts';
   import { handleError } from '#lib/utils/handle-error.ts';
   import { getJustifiedLayoutFromAssets } from '#lib/utils/layout-utils.ts';
@@ -65,10 +67,11 @@
     allowDeletion = true,
   }: Props = $props();
 
-  const navigationAssets = $derived(viewerAssets ?? assets);
+  const displayAssets = $derived(authManager.isSharedLink ? assets : groupDuplicateAssets(assets));
+  const navigationAssets = $derived(viewerAssets ? groupDuplicateAssets(viewerAssets) : displayAssets);
 
   const geometry = $derived(
-    getJustifiedLayoutFromAssets(assets, {
+    getJustifiedLayoutFromAssets(displayAssets, {
       spacing: 2,
       heightTolerance: 0.5,
       rowHeight: Math.floor(viewport.width) < 850 ? 100 : 235,
@@ -122,7 +125,7 @@
   });
 
   const selectAllAssets = () => {
-    assetInteraction.selectAssets(assets.map((a) => toTimelineAsset(a)));
+    assetInteraction.selectAssets(displayAssets.map((a) => toTimelineAsset(a)));
   };
 
   const handleSelectAssets = (asset: TimelineAsset) => {
@@ -165,14 +168,14 @@
       return;
     }
 
-    let start = assets.findIndex((a) => a.id === startAsset.id);
-    let end = assets.findIndex((a) => a.id === endAsset.id);
+    let start = displayAssets.findIndex((a) => a.id === startAsset.id);
+    let end = displayAssets.findIndex((a) => a.id === endAsset.id);
 
     if (start > end) {
       [start, end] = [end, start];
     }
 
-    assetInteraction.setAssetSelectionCandidates(assets.slice(start, end + 1).map((a) => toTimelineAsset(a)));
+    assetInteraction.setAssetSelectionCandidates(displayAssets.slice(start, end + 1).map((a) => toTimelineAsset(a)));
   };
 
   const onSelectStart = (event: Event) => {
@@ -344,11 +347,12 @@
     style:height={geometry.containerHeight + 'px'}
     style:width={geometry.containerWidth + 'px'}
   >
-    {#each assets as asset, index (asset.id + '-' + index)}
+    {#each displayAssets as asset, index (asset.id + '-' + index)}
       {#if isInOrNearViewport(index)}
         <div class="absolute" style:overflow="clip" style={getStyle(index)}>
           {const currentAsset = $derived(toTimelineAsset(asset))}
           <Thumbnail
+            showStackedIcon={!!asset.stack?.isDuplicate}
             onClick={() => {
               if (assetInteraction.selectionActive) {
                 handleSelectAssets(currentAsset);
@@ -386,6 +390,11 @@
       <OnEvents onAssetsDelete={onAssetsRemove} onAssetsArchive={onAssetsRemove} {onAssetUpdate} />
       <AssetViewer
         cursor={assetCursor}
+        viewStack={displayAssets.find(
+          (a) =>
+            a.id === assetCursor.current.id ||
+            (a.stack?.isDuplicate && a.stack.duplicateAssetIds?.includes(assetCursor.current.id)),
+        )?.stack ?? null}
         onRandom={handleRandom}
         onAssetChange={updateCurrentAsset}
         onClose={() => {

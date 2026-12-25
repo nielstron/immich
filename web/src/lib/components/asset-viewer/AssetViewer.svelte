@@ -20,7 +20,7 @@
   import { createQuery, executeMutation, queryClient } from '#lib/queries/client.ts';
   import { getFacesQuery } from '#lib/queries/face.query.ts';
   import { QueryKeys } from '#lib/queries/query-keys.ts';
-  import { getStackQuery } from '#lib/queries/stack.query.ts';
+  import { getDuplicateStackViewQuery, getStackQuery } from '#lib/queries/stack.query.ts';
   import { getAssetActions } from '#lib/services/asset.service.ts';
   import { ocrManager } from '#lib/stores/ocr.svelte.ts';
   import { alwaysLoadOriginalVideo } from '#lib/stores/preferences.store.ts';
@@ -70,6 +70,7 @@
     cursor: AssetCursor;
     showNavigation?: boolean;
     withStacked?: boolean;
+    viewStack?: AssetResponseDto['stack'];
     isShared?: boolean;
     album?: AlbumResponseDto;
     person?: PersonResponseDto;
@@ -82,6 +83,7 @@
     cursor,
     showNavigation = true,
     withStacked = false,
+    viewStack,
     isShared = false,
     album,
     person,
@@ -105,13 +107,24 @@
 
   const asset = $derived(previewStackedAsset ?? cursor.current);
   let deletedStackId = $state<string>();
-  const currentStackId = $derived(withStacked && !authManager.isSharedLink ? cursor.current.stack?.id : undefined);
+  // Galleries pass the duplicate display stack explicitly (`null` = none); timelines use the asset's own stack.
+  const selectedStack = $derived(
+    authManager.isSharedLink ? undefined : viewStack !== undefined ? viewStack : cursor.current.stack,
+  );
+  const currentStackId = $derived(
+    selectedStack && (withStacked || selectedStack.isDuplicate) ? selectedStack.id : undefined,
+  );
   const stackId = $derived(currentStackId === deletedStackId ? undefined : currentStackId);
+  const duplicateAssetIds = $derived(selectedStack?.isDuplicate ? selectedStack.duplicateAssetIds : undefined);
   const activityParams = $derived({ albumId: album?.id ?? '', assetId: asset.id });
   const isActivityEnabled = $derived(!!album && isShared && authManager.authenticated);
   let sharedLink = getSharedLink();
   const queries = {
-    stack: createQuery(() => ({ ...getStackQuery(stackId ?? ''), enabled: !!stackId })),
+    stack: createQuery(() => ({ ...getStackQuery(stackId ?? ''), enabled: !!stackId && !duplicateAssetIds })),
+    duplicateStack: createQuery(() => ({
+      ...getDuplicateStackViewQuery(stackId ?? '', duplicateAssetIds ?? []),
+      enabled: !!stackId && !!duplicateAssetIds,
+    })),
     activityStatistics: createQuery(() => ({
       ...getActivityStatisticsQuery(activityParams),
       enabled: isActivityEnabled,
@@ -120,9 +133,8 @@
     ocr: createQuery(() => ({ ...getAssetOcrQuery(asset.id), enabled: !sharedLink })),
     faces: createQuery(() => ({ ...getFacesQuery(asset.id), enabled: !sharedLink })),
   };
-  const stack = $derived(
-    queries.stack.data?.assets.some(({ id }) => id === cursor.current.id) ? queries.stack.data : undefined,
-  );
+  const stackData = $derived(duplicateAssetIds ? queries.duplicateStack.data : queries.stack.data);
+  const stack = $derived(stackData?.assets.some(({ id }) => id === cursor.current.id) ? stackData : undefined);
   const commentCount = $derived(queries.activityStatistics.data?.comments ?? 0);
   const likeCount = $derived(queries.activityStatistics.data?.likes ?? 0);
   const myLike = $derived(queries.myLike.data ?? null);
@@ -304,7 +316,7 @@
   };
 
   const navigateStack = (direction: 'previous' | 'next') => {
-    if (!stack || !withStacked || assetViewerManager.isShowEditor) {
+    if (!stack || !(withStacked || stack.isDuplicate) || assetViewerManager.isShowEditor) {
       return;
     }
     const currentIndex = stack.assets.findIndex(({ id }) => id === asset.id);
@@ -610,7 +622,7 @@
     </div>
   {/if}
 
-  {#if stack && withStacked && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
+  {#if stack && (withStacked || stack.isDuplicate) && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
     <div data-testid="stack-slideshow" class="absolute bottom-0 col-span-4 col-start-1 w-fit max-w-full">
       <div class="no-wrap horizontal-scrollbar relative flex flex-row overflow-x-auto overflow-y-hidden">
         {#each stack.assets as stackedAsset (stackedAsset.id)}

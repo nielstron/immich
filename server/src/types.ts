@@ -532,6 +532,7 @@ export interface SystemMetadata extends Record<SystemMetadataKey, Record<string,
 
 export type UserPreferences = {
   albums: {
+    showInTimeline: boolean;
     defaultAssetOrder: AssetOrder;
   };
   folders: {

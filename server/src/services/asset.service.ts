@@ -4,6 +4,7 @@ import { DateTime, Duration } from 'luxon';
 import { ASSET_VISIBILITY_DEPENDENT_PATHS } from 'src/constants.js';
 import type { AssetFile } from 'src/database.js';
 import { OnJob } from 'src/decorators.js';
+import { getDuplicateTimelineScope } from 'src/utils/timeline.js';
 import { AssetResponseDto, SanitizedAssetResponseDto, mapAsset } from 'src/dtos/asset-response.dto.js';
 import {
   AssetBulkDeleteDto,
@@ -82,7 +83,26 @@ export class AssetService extends BaseService {
       throw new BadRequestException('Asset not found');
     }
 
-    return mapAsset(asset, { withStack: true, auth });
+    const data = mapAsset(asset, { withStack: true, auth });
+    if (!auth.sharedLink && asset.stackId) {
+      const readableStacks = await this.checkAccess({ auth, permission: Permission.StackRead, ids: [asset.stackId] });
+      if (!readableStacks.has(asset.stackId)) data.stack = null;
+    }
+    if (!auth.sharedLink && !asset.stackId && asset.duplicateId) {
+      const scope = await getDuplicateTimelineScope(auth, this.userRepository, this.partnerRepository);
+      const group = await this.assetRepository.getDuplicateTimelineGroup(scope, asset.duplicateId);
+      if (group?.assetIds.includes(asset.id)) {
+        data.stack = {
+          id: asset.duplicateId,
+          primaryAssetId: group.primaryAssetId,
+          assetCount: group.assetCount,
+          isDuplicate: true,
+          duplicateAssetIds: group.assetIds,
+        };
+      }
+    }
+
+    return data;
   }
 
   async update(auth: AuthDto, id: string, dto: UpdateAssetDto): Promise<AssetResponseDto> {

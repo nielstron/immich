@@ -29,6 +29,7 @@
     PartnerDirection,
     getMyUser,
     searchUsers,
+    updateMyPreferences,
     type ClusterGroupRequestResponseDto,
     type PartnerResponseDto,
     type UserResponseDto,
@@ -52,6 +53,25 @@
     receivedRequests: createQuery(getClusterGroupRequestsQuery),
     sharedBy: createQuery(() => getPartnersQuery(PartnerDirection.SharedBy)),
     sharedWith: createQuery(() => getPartnersQuery(PartnerDirection.SharedWith)),
+  };
+
+  let showSharedAlbums = $state(authManager.preferences.albums.showInTimeline ?? false);
+  let savingSharedAlbums = $state(false);
+  const saveSharedAlbums = async (value: boolean) => {
+    if (savingSharedAlbums) return;
+    savingSharedAlbums = true;
+    try {
+      const preferences = await updateMyPreferences({
+        userPreferencesUpdateDto: { albums: { showInTimeline: value } },
+      });
+      authManager.setPreferences(preferences);
+      showSharedAlbums = preferences.albums.showInTimeline;
+    } catch (error) {
+      showSharedAlbums = authManager.preferences.albums.showInTimeline ?? false;
+      handleError(error, $t('errors.unable_to_update_settings'));
+    } finally {
+      savingSharedAlbums = false;
+    }
   };
 
   const users = $derived(queries.users.data ?? []);
@@ -144,6 +164,19 @@
 
 <section class="my-4">
   <div class="flex flex-col sm:ms-4 md:ms-8">
+    <SettingAccordion
+      key="shared-album-timeline"
+      title={$t('shared_album_timeline')}
+      subtitle={$t('shared_album_timeline_description')}
+    >
+      <SettingSwitch
+        title={$t('shared_album_timeline')}
+        subtitle={$t('shared_album_timeline_description')}
+        bind:checked={showSharedAlbums}
+        disabled={savingSharedAlbums}
+        onToggle={saveSharedAlbums}
+      />
+    </SettingAccordion>
     <SettingAccordion key="cluster-group" title={$t('people_cluster_group')} subtitle={$t('cluster_group_description')}>
       <Card class="mt-4">
         <CardBody>
