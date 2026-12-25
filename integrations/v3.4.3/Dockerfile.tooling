@@ -1,0 +1,5 @@
+FROM node:24.22.1-bookworm-slim
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
+RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && npm install --global corepack@latest && corepack enable pnpm && corepack prepare pnpm@12.15.0 --activate
+WORKDIR /source

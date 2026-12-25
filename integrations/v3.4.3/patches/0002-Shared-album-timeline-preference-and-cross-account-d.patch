@@ -1,0 +1,1298 @@
+From f58bfd431eb4c629820e9248204b825eb961055f Mon Sep 17 00:00:00 2001
+From: Nielstron <n.muendler@posteo.de>
+Date: Fri, 25 Dec 2026 22:31:59 +0000
+Subject: [PATCH 2/2] Shared-album timeline preference and cross-account
+ duplicate display stacks
+
+---
+ i18n/en.json                                  |   4 +-
+ packages/sdk/src/fetch-client.ts              |  14 +-
+ server/src/controllers/stack.controller.ts    |  11 ++
+ server/src/dtos/asset-response.dto.ts         |   4 +-
+ server/src/dtos/stack.dto.ts                  |   1 +
+ server/src/dtos/time-bucket.dto.ts            |   6 +-
+ server/src/dtos/user-preferences.dto.ts       |   2 +
+ server/src/repositories/asset.repository.ts   | 119 +++++++++++---
+ .../src/repositories/duplicate.repository.ts  |   6 +-
+ server/src/services/asset.service.ts          |  22 ++-
+ server/src/services/duplicate.service.spec.ts |   2 -
+ server/src/services/duplicate.service.ts      |   1 -
+ server/src/services/stack.service.spec.ts     |   2 +
+ server/src/services/stack.service.ts          |  32 +++-
+ server/src/services/timeline.service.spec.ts  |  11 +-
+ server/src/services/timeline.service.ts       |  12 +-
+ server/src/services/view.service.ts           |  27 +++-
+ server/src/types.ts                           |   1 +
+ server/src/utils/preferences.ts               |   1 +
+ server/src/utils/timeline.ts                  | 150 ++++++++++++++++++
+ .../repositories/asset.repository.mock.ts     |   1 +
+ .../asset-viewer/AssetViewer.svelte           |  20 ++-
+ .../gallery-viewer/GalleryViewer.svelte       |  23 ++-
+ .../lib/components/timeline/Timeline.svelte   |   2 +-
+ .../timeline/TimelineAssetViewer.svelte       |   2 +
+ .../timeline-manager/timeline-month.svelte.ts |   2 +
+ web/src/lib/services/stack.service.ts         |   6 +-
+ web/src/lib/utils/duplicate-stacks.spec.ts    |  27 ++++
+ web/src/lib/utils/duplicate-stacks.ts         |  36 +++++
+ .../user-settings/SharingSettings.svelte      |  32 ++++
+ web/test/common/factories.ts                  |   2 +-
+ 31 files changed, 521 insertions(+), 60 deletions(-)
+ create mode 100644 server/src/utils/timeline.ts
+ create mode 100644 web/src/lib/utils/duplicate-stacks.spec.ts
+ create mode 100644 web/src/lib/utils/duplicate-stacks.ts
+
+diff --git a/i18n/en.json b/i18n/en.json
+index d598a48b8..33773550c 100644
+--- a/i18n/en.json
++++ b/i18n/en.json
+@@ -2432,5 +2432,7 @@
+   "you": "You",
+   "you_dont_have_any_shared_links": "You don't have any shared links",
+   "your_wifi_name": "Your Wi-Fi name",
+-  "zoom_image": "Zoom Image"
++  "zoom_image": "Zoom Image",
++  "shared_album_timeline": "Show shared albums in timeline",
++  "shared_album_timeline_description": "Include photos from other people in albums shared with you."
+ }
+diff --git a/packages/sdk/src/fetch-client.ts b/packages/sdk/src/fetch-client.ts
+index d3bffca95..d6211bd5d 100644
+--- a/packages/sdk/src/fetch-client.ts
++++ b/packages/sdk/src/fetch-client.ts
+@@ -664,6 +664,7 @@ export type CalendarHeatmapResponseDto = {
+     totalCount: number;
+ };
+ export type AlbumsResponse = {
++    showInTimeline: boolean;
+     defaultAssetOrder: AssetOrder;
+ };
+ export type CastResponse = {
+@@ -748,6 +749,7 @@ export type UserPreferencesResponseDto = {
+     tags: TagsResponse;
+ };
+ export type AlbumsUpdate = {
++    showInTimeline?: boolean;
+     defaultAssetOrder?: AssetOrder;
+ };
+ export type AvatarUpdate = {
+@@ -1280,6 +1282,8 @@ export type PersonResponseDto = {
+     updatedAt?: string;
+ };
+ export type AssetStackResponseDto = {
++    duplicateAssetIds?: string[];
++    isDuplicate?: boolean;
+     /** Number of assets in stack */
+     assetCount: number;
+     /** Stack ID */
+@@ -3133,6 +3137,7 @@ export type AssetIdsResponseDto = {
+     success: boolean;
+ };
+ export type StackResponseDto = {
++    isDuplicate?: boolean;
+     assets: AssetResponseDto[];
+     /** Stack ID */
+     id: string;
+@@ -7365,15 +7370,16 @@ export function deleteStack({ id }: {
+ /**
+  * Retrieve a stack
+  */
+-export function getStack({ id }: {
++export function getStack({ id, assetIds }: {
+     id: string;
++    assetIds?: string[];
+ }, opts?: Oazapfts.RequestOpts) {
+     return oazapfts.ok(oazapfts.fetchJson<{
+         status: 200;
+         data: StackResponseDto;
+-    }>(`/stacks/${encodeURIComponent(id)}`, {
+-        ...opts
+-    }));
++    }>(`/stacks/${encodeURIComponent(id)}${assetIds ? '/duplicate-view' : ''}`, assetIds ? oazapfts.json({
++        ...opts, method: 'POST', body: { ids: assetIds }
++    }) : { ...opts }));
+ }
+ /**
+  * Update a stack
+diff --git a/server/src/controllers/stack.controller.ts b/server/src/controllers/stack.controller.ts
+index e13d184fd..9f8ddab1b 100644
+--- a/server/src/controllers/stack.controller.ts
++++ b/server/src/controllers/stack.controller.ts
+@@ -49,6 +49,17 @@ export class StackController {
+     return this.service.deleteAll(auth, dto);
+   }
+ 
++  @Post(':id/duplicate-view')
++  @HttpCode(HttpStatus.OK)
++  @Authenticated({ permission: Permission.AssetRead })
++  getDuplicateView(
++    @Auth() auth: AuthDto,
++    @Param() { id }: UUIDParamDto,
++    @Body() dto: BulkIdsDto,
++  ): Promise<StackResponseDto> {
++    return this.service.get(auth, id, dto.ids);
++  }
++
+   @Get(':id')
+   @Authenticated({ permission: Permission.StackRead })
+   @Endpoint({
+diff --git a/server/src/dtos/asset-response.dto.ts b/server/src/dtos/asset-response.dto.ts
+index defb2749e..8d4250940 100644
+--- a/server/src/dtos/asset-response.dto.ts
++++ b/server/src/dtos/asset-response.dto.ts
+@@ -52,6 +52,8 @@ export class SanitizedAssetResponseDto extends createZodDto(SanitizedAssetRespon
+ 
+ const AssetStackResponseSchema = z
+   .object({
++    isDuplicate: z.boolean().optional(),
++    duplicateAssetIds: z.array(z.uuidv4()).optional(),
+     id: z.uuidv4().describe('Stack ID'),
+     primaryAssetId: z.uuidv4().describe('Primary asset ID'),
+     assetCount: z.int().min(0).describe('Number of assets in stack'),
+@@ -236,7 +238,7 @@ export function mapAsset(entity: MaybeDehydrated<MapAsset>, options: AssetMapOpt
+     stack: withStack ? mapStack(entity) : undefined,
+     isOffline: entity.isOffline,
+     hasMetadata: true,
+-    duplicateId: entity.duplicateId,
++    duplicateId: entity.stackId ? null : entity.duplicateId,
+     resized: true,
+     width: entity.width,
+     height: entity.height,
+diff --git a/server/src/dtos/stack.dto.ts b/server/src/dtos/stack.dto.ts
+index bfa9da4fa..a56171292 100644
+--- a/server/src/dtos/stack.dto.ts
++++ b/server/src/dtos/stack.dto.ts
+@@ -24,6 +24,7 @@ const StackUpdateSchema = z
+ 
+ const StackResponseSchema = z
+   .object({
++    isDuplicate: z.boolean().optional(),
+     id: z.uuidv4().describe('Stack ID'),
+     primaryAssetId: z.uuidv4().describe('Primary asset ID'),
+     assets: z.array(AssetResponseSchema),
+diff --git a/server/src/dtos/time-bucket.dto.ts b/server/src/dtos/time-bucket.dto.ts
+index d60fddf9c..51b88d692 100644
+--- a/server/src/dtos/time-bucket.dto.ts
++++ b/server/src/dtos/time-bucket.dto.ts
+@@ -72,7 +72,7 @@ const TimeBucketAssetSchema = TimeBucketQueryBaseSchema.extend({
+     .meta({ example: '2024-01-01T00:00:00.000Z' }),
+ }).meta({ id: 'TimeBucketAssetDto' });
+ 
+-const stackTupleSchema = z.array(z.string()).length(2).nullable();
++const stackTupleSchema = z.array(z.string()).min(2).max(4).nullable();
+ 
+ const TimeBucketAssetResponseSchema = z
+   .object({
+@@ -105,7 +105,9 @@ const TimeBucketAssetResponseSchema = z
+     stack: z
+       .array(stackTupleSchema)
+       .optional()
+-      .describe('Array of stack information as [stackId, assetCount] tuples (null for non-stacked assets)'),
++      .describe(
++        'Array of stack information as [stackId, assetCount, optional group kind] tuples (null for non-stacked assets)',
++      ),
+     projectionType: z
+       .array(z.string().nullable())
+       .describe('Array of projection types for 360° content (e.g., "EQUIRECTANGULAR", "CUBEFACE", "CYLINDRICAL")'),
+diff --git a/server/src/dtos/user-preferences.dto.ts b/server/src/dtos/user-preferences.dto.ts
+index 4a84ebc2a..2f1ee4793 100644
+--- a/server/src/dtos/user-preferences.dto.ts
++++ b/server/src/dtos/user-preferences.dto.ts
+@@ -6,6 +6,7 @@ import type { UserPreferences } from 'src/types.js';
+ const AlbumsUpdateSchema = z
+   .object({
+     defaultAssetOrder: AssetOrderSchema.optional(),
++    showInTimeline: z.boolean().optional(),
+   })
+   .optional()
+   .describe('Album preferences')
+@@ -128,6 +129,7 @@ const UserPreferencesUpdateSchema = z
+ const AlbumsResponseSchema = z
+   .object({
+     defaultAssetOrder: AssetOrderSchema,
++    showInTimeline: z.boolean(),
+   })
+   .meta({ id: 'AlbumsResponse' });
+ 
+diff --git a/server/src/repositories/asset.repository.ts b/server/src/repositories/asset.repository.ts
+index 6bf649b5c..a59e6f2eb 100644
+--- a/server/src/repositories/asset.repository.ts
++++ b/server/src/repositories/asset.repository.ts
+@@ -1,3 +1,9 @@
++import {
++  type DuplicateTimelineScope,
++  duplicateTimelineGroups,
++  inTimelineAlbum,
++  inTimelineMonth,
++} from 'src/utils/timeline.js';
+ import { Injectable } from '@nestjs/common';
+ import {
+   sql,
+@@ -96,6 +102,8 @@ interface AssetBuilderOptions {
+ }
+ 
+ export interface TimeBucketOptions extends AssetBuilderOptions {
++  withSharedAlbums?: boolean;
++  withDuplicateStacks?: boolean;
+   order?: AssetOrder;
+   orderBy?: AssetOrderBy;
+ }
+@@ -749,12 +757,35 @@ export class AssetRepository {
+       .execute();
+   }
+ 
++  getDuplicateTimelineGroup(scope: DuplicateTimelineScope, duplicateId: string) {
++    return duplicateTimelineGroups(this.db, { ...scope, duplicateId }).executeTakeFirst();
++  }
++
+   @GenerateSql({ params: [{}, { user: { id: DummyValue.UUID } }] })
+   async getTimeBuckets(options: TimeBucketOptions, auth: AuthDto): Promise<TimeBucketItem[]> {
+     return this.db
++      .with(
++        (cte) => cte('timeline_duplicates').materialized(),
++        () =>
++          duplicateTimelineGroups(this.db, {
++            view: options,
++            userIds: options.userIds,
++            sharedUserId: options.withSharedAlbums || options.personId ? auth.user.id : undefined,
++            enabled: !!options.withDuplicateStacks,
++          }),
++      )
+       .with('asset', (qb) =>
+         qb
+           .selectFrom('asset')
++          .leftJoin('timeline_duplicates', (join) =>
++            join.onRef('timeline_duplicates.duplicateId', '=', 'asset.duplicateId').on('asset.stackId', 'is', null),
++          )
++          .where((eb) =>
++            eb.or([
++              eb('timeline_duplicates.primaryAssetId', 'is', null),
++              eb('asset.id', '=', eb.ref('timeline_duplicates.primaryAssetId')),
++            ]),
++          )
+           .select(truncatedDate<Date>(options.orderBy).as('timeBucket'))
+           .$if(!!options.isTrashed, (qb) => qb.where('asset.status', '!=', AssetStatus.Deleted))
+           .where('asset.deletedAt', options.isTrashed ? 'is not' : 'is', null)
+@@ -785,13 +816,25 @@ export class AssetRepository {
+               .leftJoin('stack', (join) =>
+                 join.onRef('stack.id', '=', 'asset.stackId').onRef('stack.primaryAssetId', '=', 'asset.id'),
+               )
+-              .where((eb) => eb.or([eb('asset.stackId', 'is', null), eb(eb.table('stack'), 'is not', null)])),
++              .where((eb) =>
++                eb.or([
++                  eb('asset.stackId', 'is', null),
++                  eb(eb.table('stack'), 'is not', null),
++                  ...(options.withSharedAlbums || options.albumId
++                    ? [eb.not(eb('asset.ownerId', '=', anyUuid(options.userIds ?? [auth.user.id])))]
++                    : []),
++                ]),
++              ),
+           )
+           .$if(!!options.userIds, (qb) =>
+             qb.where((eb) => {
+               // TODO this should become a shared `hasAccess` style helper once implement sharing in more places
+               const isOwner = eb('asset.ownerId', '=', anyUuid(options.userIds!));
+-              return options.personId ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')]) : isOwner;
++              return options.withSharedAlbums
++                ? eb.or([isOwner, inTimelineAlbum(auth.user.id)])
++                : options.personId
++                  ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')])
++                  : isOwner;
+             }),
+           )
+           .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite!))
+@@ -816,9 +859,30 @@ export class AssetRepository {
+     const order = options.order ?? 'desc';
+     const bucket = timeBucket.replace(/^[+-]/, '');
+     const query = this.db
++      .with(
++        (cte) => cte('timeline_duplicates').materialized(),
++        () =>
++          duplicateTimelineGroups(this.db, {
++            view: options,
++            userIds: options.userIds,
++            sharedUserId: options.withSharedAlbums || options.personId ? auth.user.id : undefined,
++            enabled: !!options.withDuplicateStacks,
++            timeBucket: bucket,
++            orderBy: options.orderBy,
++          }),
++      )
+       .with('cte', (qb) =>
+         qb
+           .selectFrom('asset')
++          .leftJoin('timeline_duplicates', (join) =>
++            join.onRef('timeline_duplicates.duplicateId', '=', 'asset.duplicateId').on('asset.stackId', 'is', null),
++          )
++          .where((eb) =>
++            eb.or([
++              eb('timeline_duplicates.primaryAssetId', 'is', null),
++              eb('asset.id', '=', eb.ref('timeline_duplicates.primaryAssetId')),
++            ]),
++          )
+           .innerJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
+           .select((eb) => [
+             'asset.duration',
+@@ -866,14 +930,7 @@ export class AssetRepository {
+ 
+             return withBoundingBox(withBoundingCircle, bbox);
+           })
+-          .$if(options.orderBy === AssetOrderBy.CreatedAt, (qb) =>
+-            qb
+-              .where('asset.createdAt', '>=', sql<Date>`${bucket}::timestamp AT TIME ZONE 'UTC'`)
+-              .where('asset.createdAt', '<', sql<Date>`(${bucket}::timestamp + interval '1 month') AT TIME ZONE 'UTC'`),
+-          )
+-          .$if(options.orderBy !== AssetOrderBy.CreatedAt, (qb) =>
+-            qb.where(truncatedDate(options.orderBy), '=', bucket),
+-          )
++          .where(inTimelineMonth(bucket, options.orderBy))
+           .$if(!!options.albumId, (qb) =>
+             qb.where((eb) =>
+               eb.exists(
+@@ -888,21 +945,34 @@ export class AssetRepository {
+           .$if(!!options.userIds, (qb) =>
+             qb.where((eb) => {
+               const isOwner = eb('asset.ownerId', '=', anyUuid(options.userIds!));
+-              return options.personId ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')]) : isOwner;
++              return options.withSharedAlbums
++                ? eb.or([isOwner, inTimelineAlbum(auth.user.id)])
++                : options.personId
++                  ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')])
++                  : isOwner;
+             }),
+           )
+           .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite!))
+-          .$if(!!options.withStacked, (qb) =>
++          .$if(!!options.withStacked || !!options.withDuplicateStacks, (qb) =>
+             qb
+               .where((eb) =>
+-                eb.not(
+-                  eb.exists(
+-                    eb
+-                      .selectFrom('stack')
+-                      .whereRef('stack.id', '=', 'asset.stackId')
+-                      .whereRef('stack.primaryAssetId', '!=', 'asset.id'),
++                eb.or([
++                  // Keep the common unstacked case explicit. Otherwise PostgreSQL can
++                  // underestimate the anti-join as one row and repeatedly scan all duplicate groups.
++                  eb('asset.stackId', 'is', null),
++                  ...(!options.withStacked ? [sql<boolean>`true`] : []),
++                  ...(options.withSharedAlbums || options.albumId
++                    ? [eb.not(eb('asset.ownerId', '=', anyUuid(options.userIds ?? [auth.user.id])))]
++                    : []),
++                  eb.not(
++                    eb.exists(
++                      eb
++                        .selectFrom('stack')
++                        .whereRef('stack.id', '=', 'asset.stackId')
++                        .whereRef('stack.primaryAssetId', '!=', 'asset.id'),
++                    ),
+                   ),
+-                ),
++                ]),
+               )
+               .leftJoinLateral(
+                 (eb) =>
+@@ -916,7 +986,14 @@ export class AssetRepository {
+                     .as('stacked_assets'),
+                 (join) => join.onTrue(),
+               )
+-              .select('stack'),
++              .select(
++                sql<string[] | null>`coalesce(
++                case when ${!!options.withSharedAlbums || !!options.albumId} and not (asset."ownerId" = any(${options.userIds ?? [auth.user.id]}::uuid[])) then null else stack end,
++                case when timeline_duplicates."assetCount" > 1 then array[
++                  timeline_duplicates."duplicateId"::text, timeline_duplicates."assetCount"::text, 'duplicate', array_to_string(timeline_duplicates."assetIds", ',')
++                ] else null end
++              )`.as('stack'),
++              ),
+           )
+           .$if(!!options.assetType, (qb) => qb.where('asset.type', '=', options.assetType!))
+           .$if(options.isDuplicate !== undefined, (qb) =>
+@@ -966,7 +1043,7 @@ export class AssetRepository {
+               eb.fn.coalesce(eb.fn('array_agg', ['longitude']), sql.lit('{}')).as('longitude'),
+             ]),
+           )
+-          .$if(!!options.withStacked, (qb) =>
++          .$if(!!options.withStacked || !!options.withDuplicateStacks, (qb) =>
+             qb.select((eb) => eb.fn.coalesce(eb.fn('json_agg', ['stack']), sql.lit('[]')).as('stack')),
+           ),
+       )
+diff --git a/server/src/repositories/duplicate.repository.ts b/server/src/repositories/duplicate.repository.ts
+index dacf753ec..77b703575 100644
+--- a/server/src/repositories/duplicate.repository.ts
++++ b/server/src/repositories/duplicate.repository.ts
+@@ -19,7 +19,7 @@ interface DuplicateSearch {
+   embedding: string;
+   maxDistance: number;
+   type: AssetType;
+-  userIds: string[];
++  userIds?: string[];
+ }
+ 
+ interface DuplicateMergeOptions {
+@@ -96,7 +96,6 @@ export class DuplicateRepository {
+         qb
+           .selectFrom('asset')
+           .select('duplicateId')
+-          .where('ownerId', '=', asUuid(userId))
+           .where('duplicateId', 'is not', null)
+           .$narrowType<{ duplicateId: NotNull }>()
+           .where('deletedAt', 'is', null)
+@@ -108,6 +107,7 @@ export class DuplicateRepository {
+       .set({ duplicateId: null })
+       .from('singletons')
+       .whereRef('asset.duplicateId', '=', 'singletons.duplicateId')
++      .where('asset.ownerId', '=', asUuid(userId))
+       .execute();
+   }
+ 
+@@ -205,7 +205,7 @@ export class DuplicateRepository {
+               sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'),
+             ])
+             .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
+-            .where('asset.ownerId', '=', anyUuid(userIds))
++            .$if(!!userIds, (qb) => qb.where('asset.ownerId', '=', anyUuid(userIds!)))
+             .where('asset.deletedAt', 'is', null)
+             .where('asset.type', '=', type)
+             .where('asset.id', '!=', asUuid(assetId))
+diff --git a/server/src/services/asset.service.ts b/server/src/services/asset.service.ts
+index e53d20f64..ecc506ac3 100644
+--- a/server/src/services/asset.service.ts
++++ b/server/src/services/asset.service.ts
+@@ -3,6 +3,7 @@ import { isUndefined, omitBy } from 'lodash-es';
+ import { DateTime, Duration } from 'luxon';
+ import type { AssetFile } from 'src/database.js';
+ import { OnJob } from 'src/decorators.js';
++import { getDuplicateTimelineScope } from 'src/utils/timeline.js';
+ import { AssetResponseDto, SanitizedAssetResponseDto, mapAsset } from 'src/dtos/asset-response.dto.js';
+ import {
+   AssetBulkDeleteDto,
+@@ -80,7 +81,26 @@ export class AssetService extends BaseService {
+       throw new BadRequestException('Asset not found');
+     }
+ 
+-    return mapAsset(asset, { withStack: true, auth });
++    const data = mapAsset(asset, { withStack: true, auth });
++    if (!auth.sharedLink && asset.stackId) {
++      const readableStacks = await this.checkAccess({ auth, permission: Permission.StackRead, ids: [asset.stackId] });
++      if (!readableStacks.has(asset.stackId)) data.stack = null;
++    }
++    if (!auth.sharedLink && !asset.stackId && asset.duplicateId) {
++      const scope = await getDuplicateTimelineScope(auth, this.userRepository, this.partnerRepository);
++      const group = await this.assetRepository.getDuplicateTimelineGroup(scope, asset.duplicateId);
++      if (group?.assetIds.includes(asset.id)) {
++        data.stack = {
++          id: asset.duplicateId,
++          primaryAssetId: group.primaryAssetId,
++          assetCount: group.assetCount,
++          isDuplicate: true,
++          duplicateAssetIds: group.assetIds,
++        };
++      }
++    }
++
++    return data;
+   }
+ 
+   async update(auth: AuthDto, id: string, dto: UpdateAssetDto): Promise<AssetResponseDto> {
+diff --git a/server/src/services/duplicate.service.spec.ts b/server/src/services/duplicate.service.spec.ts
+index da33f8e5d..5e249023c 100644
+--- a/server/src/services/duplicate.service.spec.ts
++++ b/server/src/services/duplicate.service.spec.ts
+@@ -513,7 +513,6 @@ describe(DuplicateService.name, () => {
+         embedding: hasEmbedding.embedding,
+         maxDistance: 0.01,
+         type: hasEmbedding.type,
+-        userIds: [hasEmbedding.ownerId],
+       });
+       expect(mocks.duplicateRepository.merge).toHaveBeenCalledWith({
+         assetIds: expectedAssetIds,
+@@ -540,7 +539,6 @@ describe(DuplicateService.name, () => {
+         embedding: hasEmbedding.embedding,
+         maxDistance: 0.01,
+         type: hasEmbedding.type,
+-        userIds: [hasEmbedding.ownerId],
+       });
+       expect(mocks.duplicateRepository.merge).toHaveBeenCalledWith({
+         assetIds: expectedAssetIds,
+diff --git a/server/src/services/duplicate.service.ts b/server/src/services/duplicate.service.ts
+index df6f536e1..82bbe16c6 100644
+--- a/server/src/services/duplicate.service.ts
++++ b/server/src/services/duplicate.service.ts
+@@ -354,7 +354,6 @@ export class DuplicateService extends BaseService {
+         embedding: asset.embedding,
+         maxDistance: machineLearning.duplicateDetection.maxDistance,
+         type: asset.type,
+-        userIds: [asset.ownerId],
+       });
+ 
+       let assetIds = [asset.id];
+diff --git a/server/src/services/stack.service.spec.ts b/server/src/services/stack.service.spec.ts
+index d76e0df7f..df8c2037f 100644
+--- a/server/src/services/stack.service.spec.ts
++++ b/server/src/services/stack.service.spec.ts
+@@ -14,6 +14,8 @@ describe(StackService.name, () => {
+ 
+   beforeEach(() => {
+     ({ sut, mocks } = newTestService(StackService));
++    mocks.user.getMetadata.mockResolvedValue([]);
++    mocks.partner.getAll.mockResolvedValue([]);
+   });
+ 
+   it('should be defined', () => {
+diff --git a/server/src/services/stack.service.ts b/server/src/services/stack.service.ts
+index 5e16e1654..f36e3747d 100644
+--- a/server/src/services/stack.service.ts
++++ b/server/src/services/stack.service.ts
+@@ -3,6 +3,8 @@ import { BulkIdsDto } from 'src/dtos/asset-ids.response.dto.js';
+ import { AuthDto } from 'src/dtos/auth.dto.js';
+ import { StackCreateDto, StackResponseDto, StackSearchDto, StackUpdateDto, mapStack } from 'src/dtos/stack.dto.js';
+ import { Permission } from 'src/enum.js';
++import { mapAsset } from 'src/dtos/asset-response.dto.js';
++import { getDuplicateTimelineScope } from 'src/utils/timeline.js';
+ import { BaseService } from 'src/services/base.service.js';
+ import { findOrFail } from 'src/utils/misc.js';
+ import { UUIDAssetIDParamDto } from 'src/validation.js';
+@@ -28,10 +30,32 @@ export class StackService extends BaseService {
+     return mapStack(stack, { auth });
+   }
+ 
+-  async get(auth: AuthDto, id: string): Promise<StackResponseDto> {
+-    await this.requireAccess({ auth, permission: Permission.StackRead, ids: [id] });
+-    const stack = await this.findOrFail(id);
+-    return mapStack(stack, { auth });
++  async get(auth: AuthDto, id: string, assetIds?: string[]): Promise<StackResponseDto> {
++    if (assetIds) await this.requireAccess({ auth, permission: Permission.AssetRead, ids: assetIds });
++    const readableStacks = assetIds
++      ? new Set<string>()
++      : await this.checkAccess({ auth, permission: Permission.StackRead, ids: [id] });
++    if (readableStacks.has(id)) {
++      const stack = await this.findOrFail(id);
++      return mapStack(stack, { auth });
++    }
++    const scope = assetIds
++      ? { authorizedAssetIds: assetIds }
++      : await getDuplicateTimelineScope(auth, this.userRepository, this.partnerRepository);
++    const group = await this.assetRepository.getDuplicateTimelineGroup(scope, id);
++    if (!group) throw new BadRequestException('Asset stack not found');
++    await this.requireAccess({ auth, permission: Permission.AssetRead, ids: group.assetIds });
++    const assets = await this.assetRepository.getByIdsWithAllRelationsButStacks(group.assetIds, auth.user.id);
++    const byId = new Map(assets.map((asset) => [asset.id, asset]));
++    return {
++      id,
++      primaryAssetId: group.primaryAssetId,
++      isDuplicate: true,
++      assets: group.assetIds.flatMap((assetId) => {
++        const asset = byId.get(assetId);
++        return asset ? [mapAsset(asset, { auth })] : [];
++      }),
++    };
+   }
+ 
+   async update(auth: AuthDto, id: string, dto: StackUpdateDto): Promise<StackResponseDto> {
+diff --git a/server/src/services/timeline.service.spec.ts b/server/src/services/timeline.service.spec.ts
+index baddb32f1..9996ec113 100644
+--- a/server/src/services/timeline.service.spec.ts
++++ b/server/src/services/timeline.service.spec.ts
+@@ -10,6 +10,8 @@ describe(TimelineService.name, () => {
+ 
+   beforeEach(() => {
+     ({ sut, mocks } = newTestService(TimelineService));
++    mocks.user.getMetadata.mockResolvedValue([]);
++    mocks.partner.getAll.mockResolvedValue([]);
+   });
+ 
+   describe('getTimeBuckets', () => {
+@@ -22,6 +24,7 @@ describe(TimelineService.name, () => {
+       expect(mocks.asset.getTimeBuckets).toHaveBeenCalledWith(
+         {
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+         },
+         authStub.admin,
+       );
+@@ -42,6 +45,7 @@ describe(TimelineService.name, () => {
+       expect(mocks.asset.getTimeBuckets).toHaveBeenCalledWith(
+         {
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+           bbox: { west: -70, south: -30, east: 120, north: 55 },
+         },
+         authStub.admin,
+@@ -65,6 +69,7 @@ describe(TimelineService.name, () => {
+         {
+           timeBucket: 'bucket',
+           albumId: 'album-id',
++          withDuplicateStacks: true,
+         },
+         authStub.admin,
+       );
+@@ -87,6 +92,7 @@ describe(TimelineService.name, () => {
+           timeBucket: 'bucket',
+           visibility: AssetVisibility.Archive,
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+         }),
+         authStub.admin,
+       );
+@@ -112,6 +118,7 @@ describe(TimelineService.name, () => {
+           visibility: AssetVisibility.Timeline,
+           withPartners: true,
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+         },
+         authStub.admin,
+       );
+@@ -135,6 +142,7 @@ describe(TimelineService.name, () => {
+           tagId: 'tag-123',
+           timeBucket: 'bucket',
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+         },
+         authStub.admin,
+       );
+@@ -155,6 +163,7 @@ describe(TimelineService.name, () => {
+         expect.objectContaining({
+           timeBucket: 'bucket',
+           userIds: [authStub.admin.user.id],
++          withDuplicateStacks: true,
+         }),
+         authStub.admin,
+       );
+@@ -209,7 +218,7 @@ describe(TimelineService.name, () => {
+       );
+       expect(mocks.asset.getTimeBucket).toHaveBeenCalledWith(
+         'bucket',
+-        { timeBucket: 'bucket', visibility: AssetVisibility.Timeline, userIds: ['partner-id'] },
++        { timeBucket: 'bucket', visibility: AssetVisibility.Timeline, userIds: ['partner-id'], withDuplicateStacks: true },
+         authStub.admin,
+       );
+     });
+diff --git a/server/src/services/timeline.service.ts b/server/src/services/timeline.service.ts
+index 03063cd3a..d29cab4de 100644
+--- a/server/src/services/timeline.service.ts
++++ b/server/src/services/timeline.service.ts
+@@ -6,6 +6,8 @@ import { TimeBucketOptions } from 'src/repositories/asset.repository.js';
+ import { BaseService } from 'src/services/base.service.js';
+ import { requireElevatedPermission } from 'src/utils/access.js';
+ import { getMyPartnerIds } from 'src/utils/asset.util.js';
++import { getPreferences } from 'src/utils/preferences.js';
++import { isMainTimeline } from 'src/utils/timeline.js';
+ 
+ @Injectable()
+ export class TimelineService extends BaseService {
+@@ -41,7 +43,15 @@ export class TimelineService extends BaseService {
+       }
+     }
+ 
+-    return { ...options, userIds };
++    const mainTimeline = isMainTimeline(auth, dto);
++    const showSharedAlbums =
++      mainTimeline && getPreferences(await this.userRepository.getMetadata(auth.user.id)).albums.showInTimeline;
++    return {
++      ...options,
++      userIds,
++      ...(showSharedAlbums ? { withSharedAlbums: true } : {}),
++      ...(!auth.sharedLink ? { withDuplicateStacks: true } : {}),
++    };
+   }
+ 
+   private async timeBucketChecks(auth: AuthDto, dto: TimeBucketDto) {
+diff --git a/server/src/services/view.service.ts b/server/src/services/view.service.ts
+index b6dfd85ff..e51e27895 100644
+--- a/server/src/services/view.service.ts
++++ b/server/src/services/view.service.ts
+@@ -11,6 +11,31 @@ export class ViewService extends BaseService {
+ 
+   async getAssetsByOriginalPath(auth: AuthDto, path: string): Promise<AssetResponseDto[]> {
+     const assets = await this.viewRepository.getAssetsByOriginalPath(auth.user.id, path);
+-    return assets.map((asset) => mapAsset(asset, { auth }));
++    const groups = new Map<string, typeof assets>();
++    for (const asset of assets) {
++      if (asset.duplicateId && !asset.stackId && asset.type === 'IMAGE') {
++        const group = groups.get(asset.duplicateId) ?? [];
++        group.push(asset);
++        groups.set(asset.duplicateId, group);
++      }
++    }
++    for (const group of groups.values())
++      group.sort(
++        (a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0) || a.id.localeCompare(b.id),
++      );
++    return assets.flatMap((asset) => {
++      const group = !asset.stackId && asset.duplicateId ? groups.get(asset.duplicateId) : undefined;
++      if (group && group.length > 1 && group[0].id !== asset.id) return [];
++      const data = mapAsset(asset, { auth });
++      if (group && group.length > 1)
++        data.stack = {
++          id: asset.duplicateId!,
++          primaryAssetId: asset.id,
++          assetCount: group.length,
++          isDuplicate: true,
++          duplicateAssetIds: group.map((a) => a.id),
++        };
++      return [data];
++    });
+   }
+ }
+diff --git a/server/src/types.ts b/server/src/types.ts
+index e8d17e6d7..57cfe870f 100644
+--- a/server/src/types.ts
++++ b/server/src/types.ts
+@@ -560,6 +560,7 @@ export interface SystemMetadata extends Record<SystemMetadataKey, Record<string,
+ 
+ export type UserPreferences = {
+   albums: {
++    showInTimeline: boolean;
+     defaultAssetOrder: AssetOrder;
+   };
+   folders: {
+diff --git a/server/src/utils/preferences.ts b/server/src/utils/preferences.ts
+index 408a9f245..0729f10a5 100644
+--- a/server/src/utils/preferences.ts
++++ b/server/src/utils/preferences.ts
+@@ -8,6 +8,7 @@ import { getKeysDeep } from 'src/utils/misc.js';
+ const getDefaultPreferences = (): UserPreferences => {
+   return {
+     albums: {
++      showInTimeline: false,
+       defaultAssetOrder: AssetOrder.Desc,
+     },
+     folders: {
+diff --git a/server/src/utils/timeline.ts b/server/src/utils/timeline.ts
+new file mode 100644
+index 000000000..495549df9
+--- /dev/null
++++ b/server/src/utils/timeline.ts
+@@ -0,0 +1,150 @@
++import type { UserRepository } from 'src/repositories/user.repository.js';
++import type { PartnerRepository } from 'src/repositories/partner.repository.js';
++import { getMyPartnerIds } from 'src/utils/asset.util.js';
++import type { TimeBucketOptions } from 'src/repositories/asset.repository.js';
++import { type Kysely, sql } from 'kysely';
++import type { AuthDto } from 'src/dtos/auth.dto.js';
++import type { TimeBucketDto } from 'src/dtos/time-bucket.dto.js';
++import { AssetOrderBy, AssetStatus, AssetType, AssetVisibility } from 'src/enum.js';
++import type { DB } from 'src/schema/index.js';
++import { anyUuid, hasPeople, truncatedDate, withDefaultVisibility, withTagId } from 'src/utils/database.js';
++
++export const isMainTimeline = (auth: AuthDto, dto: TimeBucketDto) =>
++  !auth.sharedLink &&
++  dto.userId === auth.user.id &&
++  dto.visibility === AssetVisibility.Timeline &&
++  !dto.albumId &&
++  !dto.personId &&
++  !dto.tagId &&
++  !dto.bbox &&
++  dto.isFavorite === undefined &&
++  !dto.isTrashed;
++
++// Album owners and invited members are both recorded in album_user.
++// An uncorrelated membership query lets PostgreSQL build one hash set rather
++// than costing a correlated album lookup for every asset (which also triggers expensive JIT).
++export const inTimelineAlbum = (userId: string) => sql<boolean>`asset.id in (
++  select aa."assetId" from album_user au
++  join album a on a.id = au."albumId" and a."deletedAt" is null
++  join album_asset aa on aa."albumId" = a.id
++  where au."userId" = ${userId}::uuid
++)`;
++
++// Use createdAt's column statistics/index instead of an unindexed date_trunc
++// expression, whose row estimate can make large upload months use nested loops.
++export const inTimelineMonth = (timeBucket: string, orderBy?: AssetOrderBy) =>
++  orderBy === AssetOrderBy.CreatedAt && /^\d{4,6}-\d{2}-01(?:T00:00:00(?:\.000)?Z)?$/.test(timeBucket)
++    ? sql<boolean>`asset."createdAt" >= (${timeBucket}::timestamp at time zone 'UTC')
++        and asset."createdAt" < ((${timeBucket}::timestamp + interval '1 month') at time zone 'UTC')`
++    : sql<boolean>`${truncatedDate(orderBy)} = ${timeBucket}`;
++
++export interface DuplicateTimelineScope {
++  userIds?: string[];
++  sharedUserId?: string;
++  enabled?: boolean;
++  duplicateId?: string;
++  timeBucket?: string;
++  orderBy?: AssetOrderBy;
++  view?: TimeBucketOptions;
++  // Only supplied after checking AssetRead for every ID.
++  authorizedAssetIds?: string[];
++}
++
++// The access filter runs BEFORE grouping. Neither a cover nor a count can reveal
++// another member's private photos. The duplicate finder remains the source of truth.
++export const duplicateTimelineGroups = (db: Kysely<DB>, scope: DuplicateTimelineScope) =>
++  db
++    .selectFrom('asset')
++    .select('asset.duplicateId')
++    .select(
++      sql<string[]>`array_agg(asset.id order by
++      coalesce(asset.width::bigint * asset.height::bigint, 0) desc, asset.id)`.as('assetIds'),
++    )
++    .select(
++      sql<string>`(array_agg(asset.id order by
++      coalesce(asset.width::bigint * asset.height::bigint, 0) desc, asset.id))[1]`.as('primaryAssetId'),
++    )
++    .select(sql<number>`count(*)::int`.as('assetCount'))
++    .where('asset.duplicateId', 'is not', null)
++    .where('asset.stackId', 'is', null)
++    .$if(!scope.authorizedAssetIds, (qb) =>
++      qb
++        .where('asset.deletedAt', scope.view?.isTrashed ? 'is not' : 'is', null)
++        .$if(!!scope.view?.isTrashed, (qb) => qb.where('asset.status', '!=', AssetStatus.Deleted))
++        .$if(!!scope.view?.visibility, (qb) => qb.where('asset.visibility', '=', scope.view!.visibility!))
++        .$if(!scope.view?.visibility, withDefaultVisibility),
++    )
++    .where('asset.type', '=', AssetType.Image)
++    .$if(!scope.authorizedAssetIds, (qb) =>
++      qb.where((eb) =>
++        eb.or([
++          eb('asset.ownerId', '=', anyUuid(scope.userIds ?? [])),
++          scope.sharedUserId ? inTimelineAlbum(scope.sharedUserId) : sql<boolean>`false`,
++          // Album access has already been validated by TimelineService.
++          scope.view?.albumId ? sql<boolean>`true` : sql<boolean>`false`,
++        ]),
++      ),
++    )
++    .$if(!!scope.authorizedAssetIds, (qb) => qb.where('asset.id', '=', anyUuid(scope.authorizedAssetIds!)))
++    .$if(!!scope.view?.albumId, (qb) =>
++      qb.where(
++        'asset.id',
++        'in',
++        db.selectFrom('album_asset').select('assetId').where('albumId', '=', scope.view!.albumId!),
++      ),
++    )
++    .$if(!!scope.view?.personId, (qb) => hasPeople(qb, [scope.view!.personId!]))
++    .$if(!!scope.view?.tagId, (qb) => withTagId(qb, scope.view!.tagId!))
++    .$if(scope.view?.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', scope.view!.isFavorite!))
++    .$if(!!scope.view?.assetType, (qb) => qb.where('asset.type', '=', scope.view!.assetType!))
++    .$if(scope.view?.isDuplicate !== undefined, (qb) =>
++      qb.where('asset.duplicateId', scope.view!.isDuplicate ? 'is not' : 'is', null),
++    )
++    .$if(!!scope.view?.bbox, (qb) => {
++      const { west, south, east, north } = scope.view!.bbox!;
++      return qb.where(
++        'asset.id',
++        'in',
++        db
++          .selectFrom('asset_exif')
++          .select('assetId')
++          .where('latitude', '>=', south)
++          .where('latitude', '<=', north)
++          .where((eb) =>
++            west <= east
++              ? eb.and([eb('longitude', '>=', west), eb('longitude', '<=', east)])
++              : eb.or([eb('longitude', '>=', west), eb('longitude', '<=', east)]),
++          ),
++      );
++    })
++    .$if(scope.enabled === false, (qb) => qb.where(sql<boolean>`false`))
++    .$if(!!scope.duplicateId, (qb) => qb.where('asset.duplicateId', '=', scope.duplicateId!))
++    // Only examine groups that have a member in the requested month. Group
++    // members themselves remain unrestricted by date, preserving cross-month covers.
++    .$if(!!scope.timeBucket, (qb) =>
++      qb.where(
++        'asset.duplicateId',
++        'in',
++        db
++          .selectFrom('asset')
++          .select('duplicateId')
++          .where('duplicateId', 'is not', null)
++          .where(inTimelineMonth(scope.timeBucket!, scope.orderBy)),
++      ),
++    )
++    .groupBy('asset.duplicateId')
++    .having(sql<number>`count(*)`, '>', 1);
++
++export const getDuplicateTimelineScope = async (
++  auth: AuthDto,
++  userRepository: UserRepository,
++  partnerRepository: PartnerRepository,
++): Promise<DuplicateTimelineScope> => {
++  if (auth.sharedLink) return { enabled: false };
++  const partnerIds = await getMyPartnerIds({ userId: auth.user.id, repository: partnerRepository });
++  return {
++    userIds: [auth.user.id, ...partnerIds],
++    sharedUserId: auth.user.id,
++    view: { visibility: AssetVisibility.Timeline },
++  };
++};
+diff --git a/server/test/repositories/asset.repository.mock.ts b/server/test/repositories/asset.repository.mock.ts
+index e00e05458..afcfea985 100644
+--- a/server/test/repositories/asset.repository.mock.ts
++++ b/server/test/repositories/asset.repository.mock.ts
+@@ -31,6 +31,7 @@ export const newAssetRepositoryMock = (): Mocked<RepositoryInterface<AssetReposi
+     getCalendarHeatmap: vitest.fn(),
+     getTimeBucket: vitest.fn(),
+     getTimeBuckets: vitest.fn(),
++    getDuplicateTimelineGroup: vitest.fn(),
+     getAssetIdByCity: vitest.fn(),
+     getRecentlyCreatedAssetIds: vitest.fn(),
+     upsertFile: vitest.fn(),
+diff --git a/web/src/lib/components/asset-viewer/AssetViewer.svelte b/web/src/lib/components/asset-viewer/AssetViewer.svelte
+index c326a678c..217c87e44 100644
+--- a/web/src/lib/components/asset-viewer/AssetViewer.svelte
++++ b/web/src/lib/components/asset-viewer/AssetViewer.svelte
+@@ -65,6 +65,7 @@
+     cursor: AssetCursor;
+     showNavigation?: boolean;
+     withStacked?: boolean;
++    viewStack?: AssetResponseDto['stack'];
+     isShared?: boolean;
+     album?: AlbumResponseDto;
+     person?: PersonResponseDto;
+@@ -80,6 +81,7 @@
+     cursor,
+     showNavigation = true,
+     withStacked = false,
++    viewStack,
+     isShared = false,
+     album,
+     person,
+@@ -119,12 +121,19 @@
+   };
+ 
+   const refreshStack = async () => {
+-    if (authManager.isSharedLink || !withStacked) {
++    if (authManager.isSharedLink || !(withStacked || viewStack?.isDuplicate || asset.stack?.isDuplicate)) {
++      stack = undefined;
+       return;
+     }
+ 
+-    if (asset.stack) {
+-      stack = await getStack({ id: asset.stack.id });
++    const selectedStack = viewStack !== undefined ? viewStack : asset.stack;
++    if (selectedStack) {
++      stack = await getStack({
++        id: selectedStack.id,
++        assetIds: selectedStack.isDuplicate ? selectedStack.duplicateAssetIds : undefined,
++      });
++    } else {
++      stack = undefined;
+     }
+ 
+     if (!stack?.assets.some(({ id }) => id === asset.id)) {
+@@ -288,7 +297,7 @@
+   };
+ 
+   const navigateStack = (direction: 'previous' | 'next') => {
+-    if (!stack || !withStacked || assetViewerManager.isShowEditor) {
++    if (!stack || !(withStacked || stack.isDuplicate) || assetViewerManager.isShowEditor) {
+       return;
+     }
+     const currentIndex = stack.assets.findIndex(({ id }) => id === asset.id);
+@@ -409,6 +418,7 @@
+   $effect(() => {
+     // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+     asset;
++    viewStack;
+     untrack(() => handlePromiseError(refresh()));
+   });
+ 
+@@ -644,7 +654,7 @@
+     </div>
+   {/if}
+ 
+-  {#if stack && withStacked && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
++  {#if stack && (withStacked || stack.isDuplicate) && !assetViewerManager.isShowEditor && $slideshowState === SlideshowState.None}
+     <div data-testid="stack-slideshow" class="absolute bottom-0 col-span-4 col-start-1 w-fit max-w-full">
+       <div class="no-wrap horizontal-scrollbar relative flex flex-row overflow-x-auto overflow-y-hidden">
+         {#each stack.assets as stackedAsset (stackedAsset.id)}
+diff --git a/web/src/lib/components/shared-components/gallery-viewer/GalleryViewer.svelte b/web/src/lib/components/shared-components/gallery-viewer/GalleryViewer.svelte
+index bea2904f0..3514153d8 100644
+--- a/web/src/lib/components/shared-components/gallery-viewer/GalleryViewer.svelte
++++ b/web/src/lib/components/shared-components/gallery-viewer/GalleryViewer.svelte
+@@ -7,6 +7,7 @@
+   import Portal from '#lib/elements/Portal.svelte';
+   import type { AssetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
+   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
++  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
+   import { featureFlagsManager } from '#lib/managers/feature-flags-manager.svelte.ts';
+   import type { TimelineAsset, Viewport } from '#lib/managers/timeline-manager/types.ts';
+   import AssetDeleteConfirmModal from '#lib/modals/AssetDeleteConfirmModal.svelte';
+@@ -17,6 +18,7 @@
+   import { handlePromiseError } from '#lib/utils.ts';
+   import { deleteAssets } from '#lib/utils/actions.ts';
+   import { getNextAsset, getPreviousAsset, navigateToAsset } from '#lib/utils/asset-utils.ts';
++  import { groupDuplicateAssets } from '#lib/utils/duplicate-stacks.ts';
+   import { moveFocus } from '#lib/utils/focus-util.ts';
+   import { handleError } from '#lib/utils/handle-error.ts';
+   import { getJustifiedLayoutFromAssets } from '#lib/utils/layout-utils.ts';
+@@ -63,10 +65,11 @@
+     allowDeletion = true,
+   }: Props = $props();
+ 
+-  const navigationAssets = $derived(viewerAssets ?? assets);
++  const displayAssets = $derived(authManager.isSharedLink ? assets : groupDuplicateAssets(assets));
++  const navigationAssets = $derived(viewerAssets ? groupDuplicateAssets(viewerAssets) : displayAssets);
+ 
+   const geometry = $derived(
+-    getJustifiedLayoutFromAssets(assets, {
++    getJustifiedLayoutFromAssets(displayAssets, {
+       spacing: 2,
+       heightTolerance: 0.5,
+       rowHeight: Math.floor(viewport.width) < 850 ? 100 : 235,
+@@ -119,7 +122,7 @@
+   });
+ 
+   const selectAllAssets = () => {
+-    assetInteraction.selectAssets(assets.map((a) => toTimelineAsset(a)));
++    assetInteraction.selectAssets(displayAssets.map((a) => toTimelineAsset(a)));
+   };
+ 
+   const handleSelectAssets = (asset: TimelineAsset) => {
+@@ -162,14 +165,14 @@
+       return;
+     }
+ 
+-    let start = assets.findIndex((a) => a.id === startAsset.id);
+-    let end = assets.findIndex((a) => a.id === endAsset.id);
++    let start = displayAssets.findIndex((a) => a.id === startAsset.id);
++    let end = displayAssets.findIndex((a) => a.id === endAsset.id);
+ 
+     if (start > end) {
+       [start, end] = [end, start];
+     }
+ 
+-    assetInteraction.setAssetSelectionCandidates(assets.slice(start, end + 1).map((a) => toTimelineAsset(a)));
++    assetInteraction.setAssetSelectionCandidates(displayAssets.slice(start, end + 1).map((a) => toTimelineAsset(a)));
+   };
+ 
+   const onSelectStart = (event: Event) => {
+@@ -332,11 +335,12 @@
+     style:height={geometry.containerHeight + 'px'}
+     style:width={geometry.containerWidth + 'px'}
+   >
+-    {#each assets as asset, index (asset.id + '-' + index)}
++    {#each displayAssets as asset, index (asset.id + '-' + index)}
+       {#if isInOrNearViewport(index)}
+         <div class="absolute" style:overflow="clip" style={getStyle(index)}>
+           {const currentAsset = $derived(toTimelineAsset(asset))}
+           <Thumbnail
++            showStackedIcon={!!asset.stack?.isDuplicate}
+             onClick={() => {
+               if (assetInteraction.selectionActive) {
+                 handleSelectAssets(currentAsset);
+@@ -373,6 +377,11 @@
+     {#await import('#lib/components/asset-viewer/AssetViewer.svelte') then { default: AssetViewer }}
+       <AssetViewer
+         cursor={assetCursor}
++        viewStack={displayAssets.find(
++          (a) =>
++            a.id === assetCursor.current.id ||
++            (a.stack?.isDuplicate && a.stack.duplicateAssetIds?.includes(assetCursor.current.id)),
++        )?.stack ?? null}
+         onAction={handleAction}
+         onRandom={handleRandom}
+         onAssetChange={updateCurrentAsset}
+diff --git a/web/src/lib/components/timeline/Timeline.svelte b/web/src/lib/components/timeline/Timeline.svelte
+index 1d3fd4ef4..a2359eb91 100644
+--- a/web/src/lib/components/timeline/Timeline.svelte
++++ b/web/src/lib/components/timeline/Timeline.svelte
+@@ -668,7 +668,7 @@
+               )}
+               {const isAssetDisabled = $derived(timelineManager.albumAssets.has(asset.id))}
+               <Thumbnail
+-                showStackedIcon={withStacked}
++                showStackedIcon={withStacked || !!asset.stack?.isDuplicate}
+                 {showArchiveIcon}
+                 {asset}
+                 {albumUsers}
+diff --git a/web/src/lib/components/timeline/TimelineAssetViewer.svelte b/web/src/lib/components/timeline/TimelineAssetViewer.svelte
+index 73aa402ac..f680e46ca 100644
+--- a/web/src/lib/components/timeline/TimelineAssetViewer.svelte
++++ b/web/src/lib/components/timeline/TimelineAssetViewer.svelte
+@@ -189,6 +189,8 @@
+   <AssetViewer
+     {withStacked}
+     cursor={assetCursor}
++    viewStack={timelineManager.getTimelineMonthByAssetId(assetCursor.current.id)?.findAssetById(assetCursor.current)
++      ?.stack}
+     {isShared}
+     {album}
+     {person}
+diff --git a/web/src/lib/managers/timeline-manager/timeline-month.svelte.ts b/web/src/lib/managers/timeline-manager/timeline-month.svelte.ts
+index ee8908d02..de5b2b7f6 100644
+--- a/web/src/lib/managers/timeline-manager/timeline-month.svelte.ts
++++ b/web/src/lib/managers/timeline-manager/timeline-month.svelte.ts
+@@ -205,6 +205,8 @@ export class TimelineMonth {
+               id: bucketAssets.stack[i]![0],
+               primaryAssetId: bucketAssets.id[i],
+               assetCount: Number.parseInt(bucketAssets.stack[i]![1]),
++              isDuplicate: bucketAssets.stack[i]![2] === 'duplicate',
++              duplicateAssetIds: bucketAssets.stack[i]![3]?.split(','),
+             }
+           : null,
+         thumbhash: bucketAssets.thumbhash[i],
+diff --git a/web/src/lib/services/stack.service.ts b/web/src/lib/services/stack.service.ts
+index 0bfaa45a0..66074ff92 100644
+--- a/web/src/lib/services/stack.service.ts
++++ b/web/src/lib/services/stack.service.ts
+@@ -38,7 +38,7 @@ export const getStackBulkActions = ($t: MessageFormatter) => {
+   const Unstack: ActionItem = {
+     title: $t('unstack'),
+     icon: mdiImageOffOutline,
+-    $if: () => assetMultiSelectManager.ownedAssets.every((asset) => !!asset.stack),
++    $if: () => assetMultiSelectManager.ownedAssets.every((asset) => !!asset.stack && !asset.stack.isDuplicate),
+     onAction: () => handleDeleteStacks(assetMultiSelectManager.ownedAssets.map(({ stack }) => stack!)),
+   };
+ 
+@@ -48,12 +48,12 @@ export const getStackBulkActions = ($t: MessageFormatter) => {
+ export const getStackActions = ($t: MessageFormatter, stack: StackResponseDto | undefined, asset: AssetResponseDto) => {
+   const authUser = authManager.authenticated ? authManager.user : undefined;
+   const isAssetOwner = !!(authUser && authUser.id === asset.ownerId);
+-  const validStack = !!stack && isAssetOwner;
++  const validStack = !!stack && isAssetOwner && !stack.isDuplicate;
+ 
+   const AddUploads: ActionItem = {
+     title: $t('add_upload_to_stack', { values: { isStack: !!stack } }),
+     icon: mdiUploadMultiple,
+-    $if: () => isAssetOwner,
++    $if: () => isAssetOwner && !stack?.isDuplicate,
+     onAction: () => handleAddUploadToStack(stack, asset),
+   };
+ 
+diff --git a/web/src/lib/utils/duplicate-stacks.spec.ts b/web/src/lib/utils/duplicate-stacks.spec.ts
+new file mode 100644
+index 000000000..61cd048a1
+--- /dev/null
++++ b/web/src/lib/utils/duplicate-stacks.spec.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it } from 'vitest';
++import type { AssetResponseDto } from '@immich/sdk';
++import { groupDuplicateAssets } from './duplicate-stacks';
++const asset = (id: string, ownerId: string, width = 100, extra = {}) => ({ id, ownerId, duplicateId: 'group', type: 'IMAGE', width, height: 100, ...extra }) as AssetResponseDto;
++describe('duplicate galleries', () => {
++  it('groups different owners and selects the highest resolution in this view', () => {
++    const a=asset('a','owner-a'), b=asset('b','owner-b',200);
++    const result=groupDuplicateAssets([a,b]);
++    expect(result).toHaveLength(1);
++    expect(result[0].id).toBe('b');
++    expect(result[0].stack?.duplicateAssetIds).toEqual(['b','a']);
++    expect(a.stack).toBeUndefined();
++    expect(b.stack).toBeUndefined();
++  });
++  it('retains a sole matching image even if another view has a higher resolution cover', () => {
++    const a=asset('a','owner-a');
++    expect(groupDuplicateAssets([a])).toEqual([a]);
++  });
++  it('keeps manual stacks and already grouped folder results intact', () => {
++    const manual=asset('a','owner-a',100,{stack:{id:'manual'}});
++    const grouped=asset('b','owner-a',100,{stack:{id:'group',isDuplicate:true,assetCount:2}});
++    expect(groupDuplicateAssets([manual,grouped])).toEqual([manual,grouped]);
++  });
++  it('uses a stable cover when resolutions tie', () => {
++    expect(groupDuplicateAssets([asset('b','one'),asset('a','two')])[0].id).toBe('a');
++  });
++});
+diff --git a/web/src/lib/utils/duplicate-stacks.ts b/web/src/lib/utils/duplicate-stacks.ts
+new file mode 100644
+index 000000000..dc3e961b2
+--- /dev/null
++++ b/web/src/lib/utils/duplicate-stacks.ts
+@@ -0,0 +1,36 @@
++import type { AssetResponseDto } from '@immich/sdk';
++
++// Group only the assets returned for this gallery. An inaccessible or out-of-view
++// photo can never become the cover or inflate its count.
++export const groupDuplicateAssets = (assets: AssetResponseDto[]) => {
++  const groups = new Map<string, AssetResponseDto[]>();
++  for (const asset of assets) {
++    if (asset.duplicateId && !asset.stack && asset.type === 'IMAGE') {
++      const group = groups.get(asset.duplicateId) ?? [];
++      group.push(asset);
++      groups.set(asset.duplicateId, group);
++    }
++  }
++  for (const group of groups.values()) {
++    group.sort(
++      (a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0) || a.id.localeCompare(b.id),
++    );
++  }
++  return assets.flatMap((asset) => {
++    const group = !asset.stack && asset.duplicateId ? groups.get(asset.duplicateId) : undefined;
++    if (!group || group.length < 2) return [asset];
++    if (group[0].id !== asset.id) return [];
++    return [
++      {
++        ...asset,
++        stack: {
++          id: asset.duplicateId!,
++          primaryAssetId: asset.id,
++          assetCount: group.length,
++          isDuplicate: true,
++          duplicateAssetIds: group.map((a) => a.id),
++        },
++      },
++    ];
++  });
++};
+diff --git a/web/src/routes/(user)/user-settings/SharingSettings.svelte b/web/src/routes/(user)/user-settings/SharingSettings.svelte
+index cadc1573c..988c9e684 100644
+--- a/web/src/routes/(user)/user-settings/SharingSettings.svelte
++++ b/web/src/routes/(user)/user-settings/SharingSettings.svelte
+@@ -24,6 +24,7 @@
+     removePartner,
+     searchUsers,
+     updatePartner,
++    updateMyPreferences,
+     type ClusterGroupRequestResponseDto,
+     type PartnerResponseDto,
+     type UserResponseDto,
+@@ -48,6 +49,24 @@
+   let candidates: Record<string, UserResponseDto> = $state({});
+ 
+   let partners: Array<PartnerSharing> = $state([]);
++  let showSharedAlbums = $state(authManager.preferences.albums.showInTimeline ?? false);
++  let savingSharedAlbums = $state(false);
++  const saveSharedAlbums = async (value: boolean) => {
++    if (savingSharedAlbums) return;
++    savingSharedAlbums = true;
++    try {
++      const preferences = await updateMyPreferences({
++        userPreferencesUpdateDto: { albums: { showInTimeline: value } },
++      });
++      authManager.setPreferences(preferences);
++      showSharedAlbums = preferences.albums.showInTimeline;
++    } catch (error) {
++      showSharedAlbums = authManager.preferences.albums.showInTimeline ?? false;
++      handleError(error, $t('errors.unable_to_update_settings'));
++    } finally {
++      savingSharedAlbums = false;
++    }
++  };
+ 
+   const canLeave = $derived(users.length > 1);
+ 
+@@ -247,6 +266,19 @@
+ 
+ <section class="my-4">
+   <div class="flex flex-col sm:ms-4 md:ms-8">
++    <SettingAccordion
++      key="shared-album-timeline"
++      title={$t('shared_album_timeline')}
++      subtitle={$t('shared_album_timeline_description')}
++    >
++      <SettingSwitch
++        title={$t('shared_album_timeline')}
++        subtitle={$t('shared_album_timeline_description')}
++        bind:checked={showSharedAlbums}
++        disabled={savingSharedAlbums}
++        onToggle={saveSharedAlbums}
++      />
++    </SettingAccordion>
+     <SettingAccordion key="cluster-group" title={$t('people_cluster_group')} subtitle={$t('cluster_group_description')}>
+       <Card class="mt-4">
+         <CardBody>
+diff --git a/web/test/common/factories.ts b/web/test/common/factories.ts
+index dfbc981df..df90de00a 100644
+--- a/web/test/common/factories.ts
++++ b/web/test/common/factories.ts
+@@ -33,7 +33,7 @@ const random = new SeededRandom(7);
+ 
+ const names = ['Alice Johnson', 'Bob Smith', 'Charlie Brown', 'Diana Prince', 'Eve Adams', 'Frank Castle'];
+ const preferences = (overrides: Partial<UserPreferencesResponseDto> = {}): UserPreferencesResponseDto => ({
+-  albums: { defaultAssetOrder: AssetOrder.Desc },
++  albums: { showInTimeline: false, defaultAssetOrder: AssetOrder.Desc },
+   cast: { gCastEnabled: false },
+   download: { archiveSize: 4_294_967_296, includeEmbeddedVideos: false },
+   emailNotifications: { albumInvite: true, albumUpdate: true, enabled: true },
+-- 
+2.43.0
+

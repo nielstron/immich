@@ -1,0 +1,210 @@
+From e938ba3e8a8d5fe1e43c86b415c227a445e5708a Mon Sep 17 00:00:00 2001
+From: Nielstron <n.muendler@posteo.de>
+Date: Fri, 25 Dec 2026 22:31:59 +0000
+Subject: [PATCH 1/2] Gather: scoped external-library scan endpoint (POST
+ /libraries/:id/scan/path)
+
+---
+ server/src/controllers/index.spec.ts          |  1 +
+ server/src/controllers/library.controller.ts  | 13 ++++
+ server/src/dtos/library.dto.ts                |  6 ++
+ server/src/repositories/library.repository.ts | 11 +++-
+ server/src/services/library.service.ts        | 64 ++++++++++++++++++-
+ server/src/types.ts                           |  4 +-
+ 6 files changed, 93 insertions(+), 6 deletions(-)
+
+diff --git a/server/src/controllers/index.spec.ts b/server/src/controllers/index.spec.ts
+index 2817fa825..352a8dd9e 100644
+--- a/server/src/controllers/index.spec.ts
++++ b/server/src/controllers/index.spec.ts
+@@ -34,6 +34,7 @@ const ADMIN_ROUTES = new Set([
+   'POST jobs',
+   'POST libraries',
+   'POST libraries/:id/scan',
++  'POST libraries/:id/scan/path',
+   'POST libraries/:id/validate',
+   'POST system-metadata/admin-onboarding',
+   'PUT jobs/:name',
+diff --git a/server/src/controllers/library.controller.ts b/server/src/controllers/library.controller.ts
+index 7a4992e6d..c0bc73ae6 100644
+--- a/server/src/controllers/library.controller.ts
++++ b/server/src/controllers/library.controller.ts
+@@ -3,6 +3,7 @@ import { ApiExcludeEndpoint, ApiTags } from '@nestjs/swagger';
+ import { Endpoint, HistoryBuilder } from 'src/decorators.js';
+ import {
+   CreateLibraryDto,
++  ScanLibraryPathDto,
+   LibraryResponseDto,
+   LibraryStatsResponseDto,
+   UpdateLibraryDto,
+@@ -107,6 +108,18 @@ export class LibraryController {
+     return this.service.getStatistics(id);
+   }
+ 
++  @Post(':id/scan/path')
++  @Authenticated({ permission: Permission.LibraryUpdate, admin: true })
++  @HttpCode(HttpStatus.NO_CONTENT)
++  @Endpoint({
++    summary: 'Scan a library directory',
++    description: 'Recursively import and refresh assets only within an existing directory of this library. Other directories and library import paths are unchanged.',
++    history: new HistoryBuilder().added('v3'),
++  })
++  scanLibraryPath(@Param() { id }: UUIDParamDto, @Body() dto: ScanLibraryPathDto): Promise<void> {
++    return this.service.queueScanPath(id, dto.path);
++  }
++
+   @Post(':id/scan')
+   @Authenticated({ permission: Permission.LibraryUpdate, admin: true })
+   @HttpCode(HttpStatus.NO_CONTENT)
+diff --git a/server/src/dtos/library.dto.ts b/server/src/dtos/library.dto.ts
+index 0aa4a03d3..be830e722 100644
+--- a/server/src/dtos/library.dto.ts
++++ b/server/src/dtos/library.dto.ts
+@@ -83,6 +83,12 @@ const LibraryStatsResponseSchema = z
+   })
+   .meta({ id: 'LibraryStatsResponseDto' });
+ 
++const ScanLibraryPathSchema = z.object({
++  path: z.string().min(1).max(4096).describe('Absolute directory within this library to scan recursively'),
++}).strict().meta({ id: 'ScanLibraryPathDto' });
++
++export class ScanLibraryPathDto extends createZodDto(ScanLibraryPathSchema) {}
++
+ export class CreateLibraryDto extends createZodDto(CreateLibrarySchema) {}
+ export class UpdateLibraryDto extends createZodDto(UpdateLibrarySchema) {}
+ export class ValidateLibraryDto extends createZodDto(ValidateLibrarySchema) {}
+diff --git a/server/src/repositories/library.repository.ts b/server/src/repositories/library.repository.ts
+index 8fc077f92..b454e9fc0 100644
+--- a/server/src/repositories/library.repository.ts
++++ b/server/src/repositories/library.repository.ts
+@@ -118,7 +118,14 @@ export class LibraryRepository {
+     };
+   }
+ 
+-  streamAssetIds(libraryId: string) {
+-    return this.db.selectFrom('asset').select(['id']).where('libraryId', '=', libraryId).stream();
++  streamAssetIds(libraryId: string, directory?: string) {
++    let query = this.db.selectFrom('asset').select(['id']).where('libraryId', '=', libraryId);
++    if (directory) {
++      // A directory separator prevents sibling-prefix matches; escape LIKE metacharacters.
++      const prefix = directory.replace(/[/]+$/, '') + '/';
++      const pattern = prefix.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_') + '%';
++      query = query.where(sql<boolean>`"originalPath" LIKE ${pattern} ESCAPE '!'`);
++    }
++    return query.stream();
+   }
+ }
+diff --git a/server/src/services/library.service.ts b/server/src/services/library.service.ts
+index f63e5696d..bb4d4cf3c 100644
+--- a/server/src/services/library.service.ts
++++ b/server/src/services/library.service.ts
+@@ -437,6 +437,39 @@ export class LibraryService extends BaseService {
+     );
+   }
+ 
++  private async validateScanPath(id: string, directory: string): Promise<string> {
++    const library = await this.findOrFail(id);
++    if (!isAbsolute(directory) || directory.includes('\\') || directory.includes('\0') || directory.split('/').includes('..')) {
++      throw new BadRequestException('Scan path must be an absolute directory without traversal segments');
++    }
++    const normalized = path.normalize(directory).replace(/[/]+$/, '') || '/';
++    const contains = (root: string, candidate: string) => {
++      const relative = path.relative(root, candidate);
++      return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !isAbsolute(relative));
++    };
++    if (!library.importPaths.some((root) => contains(path.resolve(root), normalized))) {
++      throw new BadRequestException('Scan path must be within a configured library import path');
++    }
++    const validation = await this.validateImportPath(normalized);
++    if (!validation.isValid) throw new BadRequestException(`Invalid scan path: ${validation.message}`);
++    const resolved = await this.storageRepository.realpath(normalized);
++    if (resolved !== normalized) throw new BadRequestException('Symbolic links are not allowed in a scan path');
++    const roots = await Promise.all(library.importPaths.map(async (root) => {
++      try { return await this.storageRepository.realpath(root); } catch { return undefined; }
++    }));
++    if (!roots.some((root) => root && contains(root, resolved))) {
++      throw new BadRequestException('Scan path resolves outside the library import paths');
++    }
++    return normalized;
++  }
++
++  async queueScanPath(id: string, directory: string) {
++    const scanPath = await this.validateScanPath(id, directory);
++    this.logger.log(`Starting scoped scan of ${scanPath} in library ${id}`);
++    await this.jobRepository.queue({ name: JobName.LibrarySyncFilesQueueAll, data: { id, path: scanPath } });
++    await this.jobRepository.queue({ name: JobName.LibrarySyncAssetsQueueAll, data: { id, path: scanPath } });
++  }
++
+   async queueScan(id: string) {
+     await this.findOrFail(id);
+ 
+@@ -619,7 +652,7 @@ export class LibraryService extends BaseService {
+ 
+     const validImportPaths: string[] = [];
+ 
+-    for (const importPath of library.importPaths) {
++    for (const importPath of job.path ? [await this.validateScanPath(job.id, job.path)] : library.importPaths) {
+       const validation = await this.validateImportPath(importPath);
+       if (validation.isValid) {
+         validImportPaths.push(path.normalize(importPath));
+@@ -672,7 +705,7 @@ export class LibraryService extends BaseService {
+       `Finished disk crawl, ${crawlCount} file(s) found on disk and queued ${importCount} file(s) for import into ${library.id}`,
+     );
+ 
+-    await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
++    if (!job.path) await this.libraryRepository.update(job.id, { refreshedAt: new Date() });
+ 
+     return JobStatus.Success;
+   }
+@@ -698,6 +731,33 @@ export class LibraryService extends BaseService {
+       return JobStatus.Skipped;
+     }
+ 
++    if (job.path) {
++      const scanPath = await this.validateScanPath(job.id, job.path);
++      // Collect the scoped IDs first so each batch carries an accurate total for progress logging.
++      const assetIds: string[] = [];
++      for await (const { id } of this.libraryRepository.streamAssetIds(library.id, scanPath)) {
++        assetIds.push(id);
++      }
++      let count = 0;
++      for (let i = 0; i < assetIds.length; i += JOBS_LIBRARY_PAGINATION_SIZE) {
++        const batch = assetIds.slice(i, i + JOBS_LIBRARY_PAGINATION_SIZE);
++        count += batch.length;
++        await this.jobRepository.queue({
++          name: JobName.LibrarySyncAssets,
++          data: {
++            libraryId: library.id,
++            importPaths: library.importPaths,
++            exclusionPatterns: library.exclusionPatterns,
++            assetIds: batch,
++            progressCounter: count,
++            totalAssets: assetIds.length,
++          },
++        });
++      }
++      this.logger.log(`Queued checks for ${count} asset(s) within ${scanPath} in library ${library.id}`);
++      return JobStatus.Success;
++    }
++
+     const assetCount = await this.assetRepository.getLibraryAssetCount(job.id);
+     if (!assetCount) {
+       this.logger.log(`Library ${library.id} is empty, no need to check assets`);
+diff --git a/server/src/types.ts b/server/src/types.ts
+index d6310dc40..e8d17e6d7 100644
+--- a/server/src/types.ts
++++ b/server/src/types.ts
+@@ -418,8 +418,8 @@ export type JobItem =
+ 
+   // Library Management
+   | { name: JobName.LibrarySyncFiles; data: ILibraryFileJob }
+-  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob }
+-  | { name: JobName.LibrarySyncAssetsQueueAll; data: IEntityJob }
++  | { name: JobName.LibrarySyncFilesQueueAll; data: IEntityJob & { path?: string } }
++  | { name: JobName.LibrarySyncAssetsQueueAll; data: IEntityJob & { path?: string } }
+   | { name: JobName.LibrarySyncAssets; data: ILibraryBulkIdsJob }
+   | { name: JobName.LibraryRemoveAsset; data: ILibraryFileJob }
+   | { name: JobName.LibraryDelete; data: IEntityJob }
+-- 
+2.43.0
+
