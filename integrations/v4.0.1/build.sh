@@ -64,6 +64,7 @@ cp -a source/web/build www
 docker build -t "$SERVER_TAG" .
 docker build -t "$ML_TAG" ml
 docker run --rm --entrypoint node -v "$DIR/tests/scan-path.test.cjs:/scan-path.test.cjs:ro" "$SERVER_TAG" --test /scan-path.test.cjs
+docker run --rm --entrypoint sh -v "$DIR/security/ffmpeg-imf/imf-runtime-test.sh:/imf-runtime-test.sh:ro" "$SERVER_TAG" /imf-runtime-test.sh expect-fixed
 
 # Leave only the recipe behind; dependencies can be reinstalled in about a minute.
 rm -rf pnpm-store overlay www source/server/dist source/web/build source/web/.svelte-kit source/native/crates/native_core_node/dist

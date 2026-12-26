@@ -1,0 +1,76 @@
+From 69e4e9287038ef749e979c2f6a18912c1f5983ad Mon Sep 17 00:00:00 2001
+From: Timo Rothenpieler <timo@rothenpieler.org>
+Date: Wed, 21 Oct 2026 23:14:09 +0200
+Subject: [PATCH 1/2] avformat/imfdec: reject asset map paths that leave the 
+ package directory
+
+ST 429-9 requires Path to be a relative reference, and every location
+it traverses to stay within the directory containing the asset map.
+
+Fixes: #YWH-PGM45796-2
+Reported-by: BapToutatis
+
+Assisted-by: Claude Mythos 5.1
+---
+ libavformat/imfdec.c | 37 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 33 insertions(+), 4 deletions(-)
+
+diff --git a/libavformat/imfdec.c b/libavformat/imfdec.c
+index 84b7a4d6e3d..a3d8709f07f 100644
+--- a/libavformat/imfdec.c
++++ b/libavformat/imfdec.c
+@@ -154,6 +154,29 @@ static int imf_uri_is_dos_abs_path(const char *string)
+     return 0;
+ }
+ 
++static int imf_uri_leaves_base_dir(const char *string)
++{
++    const char *seps = HAVE_DOS_PATHS ? "/\\" : "/";
++    size_t depth = 0;
++
++    while (*string) {
++        size_t len = strcspn(string, seps);
++        if (len == 2 && string[0] == '.' && string[1] == '.') {
++            if (!depth)
++                return 1;
++            depth--;
++        } else if (len && !(len == 1 && string[0] == '.')) {
++            depth++;
++        }
++        string += len;
++        if (*string)
++            string++;
++    }
++
++    return 0;
++}
++
++
+ static int imf_time_to_ts(int64_t *ts, AVRational t, AVRational time_base)
+ {
+     int dst_num;
+@@ -269,10 +292,16 @@ static int parse_imf_asset_map_from_xml_dom(AVFormatContext *s,
+             break;
+         }
+ 
+-        if (!imf_uri_is_url(uri) && !imf_uri_is_unix_abs_path(uri) && !imf_uri_is_dos_abs_path(uri))
+-            asset->absolute_uri = av_append_path_component(base_url, uri);
+-        else
+-            asset->absolute_uri = av_strdup(uri);
++        /* ST 429-9 requires Path to be relative and stay within the asset map directory */
++        if (imf_uri_is_url(uri) || imf_uri_is_unix_abs_path(uri) ||
++            imf_uri_is_dos_abs_path(uri) || imf_uri_leaves_base_dir(uri)) {
++            av_log(s, AV_LOG_ERROR, "Unable to parse asset map XML - '%s' not below asset map dir\n", uri);
++            xmlFree(uri);
++            ret = AVERROR_INVALIDDATA;
++            break;
++        }
++
++        asset->absolute_uri = av_append_path_component(base_url, uri);
+         xmlFree(uri);
+         if (!asset->absolute_uri)
+             return AVERROR(ENOMEM);
+-- 
+2.54.1
+
+

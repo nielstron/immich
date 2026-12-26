@@ -21,6 +21,11 @@ COPY patches/ /usr/src/app/local-patches/
 
 # expat 2.9.0 + upstream PR1444/PR1450 backport (Debian still ships unpatched 2.9.0-1~deb13u1).
 COPY security/libexpat.so.1.13.0 /usr/local/lib/libexpat.so.1.13.0
+# CVE-2026-120210 IMF asset-map path containment (FFmpeg PR 25341, unmerged as of 2026-12-26).
+# libavformat rebuilt from jellyfin-ffmpeg 8.1.3-2 with the fix; recipe and proof in security/ffmpeg-imf/
+# (the unpatched rebuild equals the shipped library in all loaded sections).
+COPY security/libavformat.so.62 /usr/lib/jellyfin-ffmpeg/lib/libavformat.so.62
+RUN echo "c1548b01462dadf0dcfa9afa960d73ebbb4a78fe03e43ba776ba79f63d7d3f40  /usr/lib/jellyfin-ffmpeg/lib/libavformat.so.62" | sha256sum -c -
 # CVE-2026-116124: libgsf is not linked by any binary in the image; remove it.
 RUN apt-get remove -y --no-auto-remove libgsf-1-114 && ldconfig
 

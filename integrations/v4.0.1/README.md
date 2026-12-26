@@ -1,4 +1,4 @@
-# Immich v4.0.1 — local build (2026-12-25)
+# Immich v4.0.1 — local build (2026-12-25, IMF backport 2026-12-26)
 
 Successor of `../v3.4.3/` (same customisations, rebased onto the v4 major release).
 
@@ -6,8 +6,8 @@ Deployed images (selected in `/root/immich-app/docker-compose.override.yml`):
 
 | Image | Base |
 |---|---|
-| `local/immich-server:v4.0.1-custom-20261225` | `ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0…` (commit 276e3c4d) |
-| `local/immich-machine-learning:v4.0.1-security-20261225` | `ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2f…` |
+| `local/immich-server:v4.0.1-custom-20261226` | `ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0…` (commit 276e3c4d) |
+| `local/immich-machine-learning:v4.0.1-security-20261226` | `ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2f…` |
 
 ## What is customised
 
@@ -26,7 +26,7 @@ Security carry-forwards in `Dockerfile` / `ml/Dockerfile`:
 | remove `libgsf-1-114` (CVE-2026-116124) | still needed: still installed |
 | ML: `hf_xet` 1.7.1 (sha256 matches PyPI) | still needed: v4.0.1 ships 1.6.0; `pip check` runs in the image build |
 | Node.js override | **dropped**: v4.0.1 ships Node 26.15.1 (current latest) |
-| `libavformat.so.61` IMF backport (CVE-2026-120210) | **dropped, OPEN ITEM**: v4 moved to jellyfin-ffmpeg8 `8.1.3-2-trixie` (`libavformat.so.62`), still affected (FFmpeg 5.0–9.0.2). The v3 binary does not fit and its build materials are gone. Follow-up: rebuild `libavformat.so.62` from jellyfin-ffmpeg 8.1.3 with upstream FFmpeg PR 25341. |
+| `libavformat.so.62` IMF backport (CVE-2026-120210) | **needed**: v4.0.1 ships jellyfin-ffmpeg8 `8.1.3-2-trixie`, still affected (FFmpeg 5.0–9.0.2). Rebuilt from jellyfin-ffmpeg 8.1.3-2 with FFmpeg PR 25341 (unmerged); sha256 `c1548b01…`. Recipe, patches and verification in `security/ffmpeg-imf/` (see its README). `build.sh` runs `imf-runtime-test.sh` against every built image. |
 
 ## Rebase notes (v3.4.3 → v4.0.1)
 
